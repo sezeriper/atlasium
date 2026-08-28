@@ -12,8 +12,7 @@ struct PixelInput
 float4 main(PixelInput input) : SV_Target0
 {
     float4 sample = AlbedoTexture.Sample(AlbedoSampler, input.UV);
-    float3 albedo = pow(sample.rgb, 1.0 / 2.2);
-    // float3 albedo = input.Color;
+    float3 albedo = sample.rgb;
 
     float3 normal = normalize(input.Normal);
     // Hard-coded light direction (pointing towards the light, i.e., top-right-front)
