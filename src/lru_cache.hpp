@@ -4,6 +4,7 @@
 
 #include <array>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -56,7 +57,7 @@ public:
   {
     std::size_t startIndex = hasher(key) & MASK;
     std::size_t insertIndex = startIndex;
-    TimePoint oldestUsage = currentTime;
+    TimePoint oldestUsage = std::numeric_limits<TimePoint>::max();
 
     for (std::size_t i = 0; i < ProbeLimit; ++i)
     {
