@@ -30,6 +30,12 @@ public:
     this->allocator = allocator;
     textureManager.init(allocator);
 
+    tjHandle = tj3Init(TJINIT_DECOMPRESS);
+    if (tjHandle == NULL)
+    {
+      SDL_Log("tj3Init failed: %s", tj3GetErrorStr(NULL));
+    }
+
     registry->group<component::Position, component::VertexBuffer, component::Texture>();
   }
 
@@ -43,6 +49,12 @@ public:
           destroyTile(entity);
         }
       });
+
+    if (tjHandle != NULL)
+    {
+      tj3Destroy(tjHandle);
+      tjHandle = NULL;
+    }
   }
 
   void update(const Camera& camera, TimePoint currentTime)
@@ -115,7 +127,18 @@ public:
     auto evicted = cache.insert(coords, tile, currentTime);
     if (evicted.has_value() && evicted.value().second != entt::null)
     {
-      destroyTile(evicted.value().second);
+      const auto& [evictedCoords, evictedEntity] = evicted.value();
+      if (registry->all_of<component::Visible>(evictedEntity))
+      {
+        SDL_LogWarn(
+          SDL_LOG_CATEGORY_APPLICATION,
+          "Evicting visible tile z=%u x=%u y=%u; LRU capacity (%lu) may thrash",
+          evictedCoords.level,
+          evictedCoords.x,
+          evictedCoords.y,
+          static_cast<unsigned long>(CAPACITY));
+      }
+      destroyTile(evictedEntity);
     }
 
     return tile;
@@ -127,6 +150,7 @@ private:
   entt::registry* registry;
   gpu::Allocator* allocator;
   TextureManager textureManager;
+  tjhandle tjHandle = NULL;
 
   struct NodeCoordsHasher
   {
@@ -168,19 +192,24 @@ private:
     NodeCoords loadedCoords = coords;
     TextureHandle finalTextureHandle;
 
-    // the tile image present on the disk, use it
-    const auto tilePath = getTilePath("content/tiles/eskisehir", coords);
+    // if the tile image is present on the disk, use it
+    const auto tilePath = getTilePath(contentRoot() / "tiles" / "eskisehir", coords);
     auto rawFile = loadFileBinary(tilePath);
     if (!rawFile.empty())
     {
       finalTextureHandle = textureManager.allocate(256, 256);
       auto texture = textureManager.get(finalTextureHandle);
       const std::span<std::byte> memory = allocator->allocateTexture(texture);
-      loadJPG(rawFile, memory);
+      if (memory.empty() || !loadJPG(tjHandle, rawFile, memory))
+      {
+        // Decode failed: release the texture (this also cancels its pending upload) and fall back to the parent
+        textureManager.destroy(finalTextureHandle);
+        finalTextureHandle = {};
+      }
     }
 
-    // if the image file not found for the tile, use its parents texture
-    else if (coords.level > 0)
+    // if the tile image could not be loaded, use its parent's texture
+    if (!finalTextureHandle.isValid() && coords.level > 0)
     {
       const NodeCoords parentCoords{coords.level - 1, coords.x / 2, coords.y / 2};
 

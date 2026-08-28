@@ -18,7 +18,7 @@
 
 namespace flb
 {
-static std::vector<std::byte> loadFileBinary(const std::filesystem::path& path)
+static inline std::vector<std::byte> loadFileBinary(const std::filesystem::path& path)
 {
   std::ifstream file(path, std::ios::binary | std::ios::ate | std::ios::in);
   if (!file.is_open())
@@ -41,40 +41,74 @@ static std::vector<std::byte> loadFileBinary(const std::filesystem::path& path)
 }
 
 /**
- * Read jpg files into a contigous byte array using turboJPEG.
+ * Returns the content directory: <directory-of-the-executable>/content if it exists, otherwise the
+ * CWD-relative "content" directory (the developer workflow of running the binary from the repo root).
  */
-static void loadJPG(std::span<std::byte> fileBuf, const std::span<std::byte> outTexture)
+static inline const std::filesystem::path& contentRoot()
 {
-  // Timer timer("JPEG decompression");
-  tjhandle handle = tj3Init(TJINIT_DECOMPRESS);
+  static const std::filesystem::path root = []
+  {
+    const char* base = SDL_GetBasePath();
+    if (base != NULL)
+    {
+      std::filesystem::path p = std::filesystem::path(base) / "content";
+      SDL_free((void*)base);
+      if (std::filesystem::exists(p))
+      {
+        return p;
+      }
+    }
+    return std::filesystem::path("content");
+  }();
+  return root;
+}
+
+/**
+ * Decompresses a 256x256 JPEG into outTexture (RGBA, 4 bytes per pixel) using a caller-provided
+ * turbojpeg decompress handle. Returns false on any failure.
+ */
+static inline bool loadJPG(tjhandle handle, const std::span<std::byte> jpegData, const std::span<std::byte> outTexture)
+{
   if (handle == NULL)
   {
-    SDL_Log("tj3Init failed: %s", tj3GetErrorStr(handle));
-    return;
+    SDL_Log("loadJPG failed: decompressor handle is NULL");
+    return false;
   }
 
-  if (tj3DecompressHeader(handle, reinterpret_cast<unsigned char*>(fileBuf.data()), fileBuf.size()) != 0)
+  if (tj3DecompressHeader(handle, reinterpret_cast<unsigned char*>(jpegData.data()), jpegData.size()) != 0)
   {
     SDL_Log("tj3DecompressHeader failed: %s", tj3GetErrorStr(handle));
-    tj3Destroy(handle);
-    return;
+    return false;
   }
 
-  auto result = tj3Decompress8(
-    handle,
-    reinterpret_cast<unsigned char*>(fileBuf.data()),
-    fileBuf.size(),
-    reinterpret_cast<unsigned char*>(outTexture.data()),
-    0,
-    TJPF_RGBX);
-  if (result != 0)
+  const int width = tj3Get(handle, TJPARAM_JPEGWIDTH);
+  const int height = tj3Get(handle, TJPARAM_JPEGHEIGHT);
+  if (width != 256 || height != 256)
+  {
+    SDL_Log("loadJPG failed: unexpected image size %dx%d (expected 256x256)", width, height);
+    return false;
+  }
+
+  const std::size_t requiredBytes = static_cast<std::size_t>(width) * height * 4;
+  if (outTexture.size() < requiredBytes)
+  {
+    SDL_Log("loadJPG failed: output buffer too small");
+    return false;
+  }
+
+  if (tj3Decompress8(
+        handle,
+        reinterpret_cast<unsigned char*>(jpegData.data()),
+        jpegData.size(),
+        reinterpret_cast<unsigned char*>(outTexture.data()),
+        0,
+        TJPF_RGBX) != 0)
   {
     SDL_Log("tj3Decompress8 failed: %s", tj3GetErrorStr(handle));
-    tj3Destroy(handle);
-    return;
+    return false;
   }
 
-  tj3Destroy(handle);
+  return true;
 }
 
 /**
@@ -101,7 +135,7 @@ static void loadJPG(std::span<std::byte> fileBuf, const std::span<std::byte> out
 //   return { image.width, image.height, std::move(buffer) };
 // }
 
-static std::string loadFileText(const std::filesystem::path& path)
+static inline std::string loadFileText(const std::filesystem::path& path)
 {
   std::ifstream file(path, std::ios::binary | std::ios::ate | std::ios::in);
   if (!file.is_open())

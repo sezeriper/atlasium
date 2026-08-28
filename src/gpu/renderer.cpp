@@ -1,9 +1,11 @@
 #include "gpu/renderer.hpp"
 #include "SDL3/SDL_gpu.h"
+#include <SDL3_shadercross/SDL_shadercross.h>
 #include "components.hpp"
 #include "gpu/allocator.hpp"
 #include "obj_loader.hpp"
 #include "tile_generator.hpp"
+#include "utils.hpp"
 #include <glm/gtc/matrix_transform.hpp>
 
 using namespace flb;
@@ -118,11 +120,7 @@ SDL_AppResult Renderer::init(SDL_Window* window)
     return SDL_APP_FAILURE;
   }
 
-  if (!SDL_ClaimWindowForGPUDevice(device.getPtr(), window))
-  {
-    SDL_Log("ClaimWindowForGPUDevice failed: %s", SDL_GetError());
-    return SDL_APP_FAILURE;
-  }
+  SDL_ShaderCross_Init();
 
   if (!SDL_ClaimWindowForGPUDevice(device.getPtr(), window))
   {
@@ -131,8 +129,8 @@ SDL_AppResult Renderer::init(SDL_Window* window)
   }
 
   gpu::PipelineConfig mainConfig{
-    .vertexShaderPath = "content/shaders/lighting_basic.vert.hlsl",
-    .fragmentShaderPath = "content/shaders/lighting_basic.frag.hlsl",
+    .vertexShaderPath = contentRoot() / "shaders" / "lighting_basic.vert.hlsl",
+    .fragmentShaderPath = contentRoot() / "shaders" / "lighting_basic.frag.hlsl",
   };
 
   if (mainPipeline.init(device.getPtr(), window, mainConfig) != SDL_APP_CONTINUE)
@@ -141,8 +139,8 @@ SDL_AppResult Renderer::init(SDL_Window* window)
   }
 
   gpu::PipelineConfig debugConfig{
-    .vertexShaderPath = "content/shaders/lighting_basic.vert.hlsl",
-    .fragmentShaderPath = "content/shaders/debug_color.frag.hlsl",
+    .vertexShaderPath = contentRoot() / "shaders" / "lighting_basic.vert.hlsl",
+    .fragmentShaderPath = contentRoot() / "shaders" / "debug_color.frag.hlsl",
   };
 
   if (debugPipeline.init(device.getPtr(), window, debugConfig) != SDL_APP_CONTINUE)
@@ -172,7 +170,7 @@ SDL_AppResult Renderer::init(SDL_Window* window)
 
 SDL_AppResult Renderer::initDebugSphere(gpu::Allocator& allocator)
 {
-  auto [vertices, indices] = loadOBJ("content/models/debug/sphere.obj");
+  auto [vertices, indices] = loadOBJ(contentRoot() / "models" / "debug" / "sphere.obj");
   if (vertices.empty() || indices.empty())
   {
     SDL_Log("Failed to load debug sphere OBJ");
@@ -207,15 +205,20 @@ void Renderer::initTileIndexBuffer(gpu::Allocator& allocator)
 
 void Renderer::cleanup(SDL_Window* window)
 {
-  SDL_ReleaseGPUBuffer(device.getPtr(), debugSphereVertexBuffer);
-  SDL_ReleaseGPUBuffer(device.getPtr(), debugSphereIndexBuffer);
-  SDL_ReleaseGPUBuffer(device.getPtr(), tileIndexBuffer);
+  if (debugSphereVertexBuffer != NULL)
+    SDL_ReleaseGPUBuffer(device.getPtr(), debugSphereVertexBuffer);
+  if (debugSphereIndexBuffer != NULL)
+    SDL_ReleaseGPUBuffer(device.getPtr(), debugSphereIndexBuffer);
+  if (tileIndexBuffer != NULL)
+    SDL_ReleaseGPUBuffer(device.getPtr(), tileIndexBuffer);
 
   sampler.cleanup(device.getPtr());
   mainPipeline.cleanup(device.getPtr());
   debugPipeline.cleanup(device.getPtr());
   SDL_ReleaseWindowFromGPUDevice(device.getPtr(), window);
   device.cleanup();
+
+  SDL_ShaderCross_Quit();
 }
 
 SDL_AppResult Renderer::draw(entt::registry& registry, const FPSCamera& camera, const Window& window) const

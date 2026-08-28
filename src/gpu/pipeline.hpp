@@ -6,12 +6,12 @@
 #include <SDL3/SDL_gpu.h>
 #include <SDL3_shadercross/SDL_shadercross.h>
 #include <glm/glm.hpp>
-#include <string>
+#include <filesystem>
 
 // Helpers
 namespace
 {
-SDL_GPUShader* createShader(SDL_GPUDevice* device, const std::string& path, SDL_ShaderCross_ShaderStage stage)
+SDL_GPUShader* createShader(SDL_GPUDevice* device, const std::filesystem::path& path, SDL_ShaderCross_ShaderStage stage)
 {
   const auto shaderSrc = flb::loadFileText(path);
   if (shaderSrc.empty())
@@ -71,8 +71,8 @@ using Index = Uint16;
 
 struct PipelineConfig
 {
-  std::string vertexShaderPath;
-  std::string fragmentShaderPath;
+  std::filesystem::path vertexShaderPath;
+  std::filesystem::path fragmentShaderPath;
   SDL_GPUPrimitiveType primitiveType = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
   SDL_GPUFillMode fillMode = SDL_GPU_FILLMODE_FILL;
 };
@@ -82,13 +82,9 @@ class Pipeline
 public:
   SDL_AppResult init(SDL_GPUDevice* device, SDL_Window* window, const PipelineConfig& config)
   {
-    SDL_ShaderCross_Init();
-
     SDL_GPUShader* vertexShader = createShader(device, config.vertexShaderPath, SDL_SHADERCROSS_SHADERSTAGE_VERTEX);
     SDL_GPUShader* fragmentShader =
       createShader(device, config.fragmentShaderPath, SDL_SHADERCROSS_SHADERSTAGE_FRAGMENT);
-
-    SDL_ShaderCross_Quit();
 
     if (vertexShader == NULL || fragmentShader == NULL)
     {
