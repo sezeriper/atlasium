@@ -31,7 +31,7 @@ template <typename F>
 concept ShouldSplitFunction = std::invocable<F, NodeCoords> && std::same_as<std::invoke_result_t<F, NodeCoords>, bool>;
 
 template <typename F>
-concept ProcessLeafeFunction = std::invocable<F, NodeCoords> && std::same_as<std::invoke_result_t<F, NodeCoords>, void>;
+concept ProcessLeafFunction = std::invocable<F, NodeCoords> && std::same_as<std::invoke_result_t<F, NodeCoords>, void>;
 
 class QuadTree
 {
@@ -59,7 +59,7 @@ public:
     buildRecursive(root, rootCoords, shouldSplit);
   }
 
-  template <ProcessLeafeFunction F>
+  template <ProcessLeafFunction F>
   void traverseLeaves(F callback)
   {
     traverseLeavesRecursive(root, {0, 0, 0}, callback);

@@ -11,11 +11,11 @@ using Duration = Uint64;
 
 static const double frequency = static_cast<double>(SDL_GetPerformanceFrequency());
 
-static TimePoint now() { return SDL_GetPerformanceCounter(); }
+static inline TimePoint now() { return SDL_GetPerformanceCounter(); }
 
-static double toSeconds(Duration duration) { return static_cast<double>(duration) / frequency; }
+static inline double toSeconds(Duration duration) { return static_cast<double>(duration) / frequency; }
 
-static double toMilliseconds(Duration duration) { return (static_cast<double>(duration) * 1000.0) / frequency; }
+static inline double toMilliseconds(Duration duration) { return (static_cast<double>(duration) * 1000.0) / frequency; }
 
 class Timer
 {
