@@ -27,7 +27,7 @@ set(SDL_X11_XTEST OFF)
 add_subdirectory(external/SDL EXCLUDE_FROM_ALL)
 
 # Add SDL_shadercross
-set(SDLSHADERCROSS_VENDORED OFF CACHE BOOL "Use vendored dependencies" FORCE)
+set(SDLSHADERCROSS_VENDORED ON CACHE BOOL "Use vendored dependencies" FORCE)
 set(SDLSHADERCROSS_SPIRVCROSS_SHARED ON CACHE BOOL "Link to shared library variants of dependencies" FORCE)
 # set(SDLSHADERCROSS_DXC OFF CACHE BOOL "Enable HLSL compilation via DXC" FORCE)
 add_subdirectory(external/SDL_shadercross EXCLUDE_FROM_ALL)
@@ -113,7 +113,6 @@ set_target_properties(TurboJpeg::TurboJpeg PROPERTIES
 # 5. Tell CMake that this imported target cannot be resolved until the external project finishes
 add_dependencies(TurboJpeg::TurboJpeg libjpeg-turbo_ext)
 
-add_subdirectory(external/concurrentqueue)
 add_executable(flightboard
   src/main.cpp
   src/app.cpp
@@ -140,5 +139,4 @@ target_link_libraries(flightboard PRIVATE
   EnTT
   png_static
   TurboJpeg::TurboJpeg
-  concurrentqueue
 )

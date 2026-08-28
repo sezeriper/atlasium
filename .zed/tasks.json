@@ -13,6 +13,16 @@
     "show_command": true,
   },
   {
+    "label": "Debug",
+    "command": "cmake --build build --config Debug && build/Debug/flightboard",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "no_focus",
+    "hide": "never",
+    "shell": "system",
+    "show_command": true,
+  },
+  {
     "label": "Release",
     "command": "cmake --build build --config Release && build/Release/flightboard",
     "use_new_terminal": false,
