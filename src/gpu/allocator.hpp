@@ -201,7 +201,7 @@ public:
 private:
   SDL_GPUDevice* device = NULL;
 
-  static constexpr Uint32 TRANSFER_BUFFER_ALLOCATION_SIZE = 1 * 1024 * 1024 * 1024;
+  static constexpr Uint32 TRANSFER_BUFFER_ALLOCATION_SIZE = 64 * 1024 * 1024;
   Uint32 availableMemorySize = 0;
   Uint32 currentOffset = 0;
 
