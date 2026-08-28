@@ -14,7 +14,7 @@
   },
   {
     "label": "Debug",
-    "command": "cmake --build build --config Debug && build/Debug/flightboard",
+    "command": "cmake --build build --config Debug && build/Debug/atlasium",
     "use_new_terminal": false,
     "allow_concurrent_runs": false,
     "reveal": "no_focus",
@@ -24,7 +24,7 @@
   },
   {
     "label": "Release",
-    "command": "cmake --build build --config Release && build/Release/flightboard",
+    "command": "cmake --build build --config Release && build/Release/atlasium",
     "use_new_terminal": false,
     "allow_concurrent_runs": false,
     "reveal": "no_focus",

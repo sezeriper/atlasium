@@ -8,7 +8,7 @@
 #include <fstream>
 #include <string>
 
-namespace flb
+namespace atl
 {
 // SDL_GetBasePath() is SDL-owned/cached — never free it; `inline` so all TUs share one result.
 inline const std::filesystem::path& contentRoot()
@@ -52,4 +52,4 @@ static inline std::string loadFileText(const std::filesystem::path& path)
   return result;
 }
 
-} // namespace flb
+} // namespace atl

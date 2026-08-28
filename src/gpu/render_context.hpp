@@ -2,7 +2,7 @@
 
 #include <SDL3/SDL_gpu.h>
 
-namespace flb
+namespace atl
 {
 namespace gpu
 {
@@ -76,4 +76,4 @@ static void bindPipeline(const RenderContext& context)
 }
 
 } // namespace gpu
-} // namespace flb
+} // namespace atl

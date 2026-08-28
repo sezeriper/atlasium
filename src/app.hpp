@@ -10,7 +10,7 @@
 #include <entt/entt.hpp>
 #include <glm/glm.hpp>
 
-namespace flb
+namespace atl
 {
 class App
 {
@@ -33,4 +33,4 @@ private:
 
   TileManager tileManager;
 };
-} // namespace flb
+} // namespace atl

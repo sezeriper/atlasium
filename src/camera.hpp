@@ -24,7 +24,7 @@ static glm::mat4 createInfiniteReversedZ(float fovRadians, float aspectRatio, fl
 }
 } // namespace
 
-namespace flb
+namespace atl
 {
 
 class Camera
@@ -128,4 +128,4 @@ public:
 private:
   glm::mat4 calcViewMat() const { return glm::lookAt(-distance * getFront(), glm::vec3{0.0f}, up); }
 };
-} // namespace flb
+} // namespace atl

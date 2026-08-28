@@ -15,7 +15,7 @@
       ],
       "cwd": "$ZED_WORKTREE_ROOT",
     },
-    "program": "$ZED_WORKTREE_ROOT/build/Debug/flightboard",
+    "program": "$ZED_WORKTREE_ROOT/build/Debug/atlasium",
     "request": "launch",
     "adapter": "CodeLLDB",
   },

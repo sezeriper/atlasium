@@ -8,7 +8,7 @@
 #include "utils.hpp"
 #include <glm/gtc/matrix_transform.hpp>
 
-using namespace flb;
+using namespace atl;
 
 namespace
 {
@@ -110,7 +110,7 @@ void renderDebug(
 }
 } // namespace
 
-namespace flb
+namespace atl
 {
 
 SDL_AppResult Renderer::init(SDL_Window* window)
@@ -257,4 +257,4 @@ SDL_AppResult Renderer::draw(entt::registry& registry, const FPSCamera& camera, 
   return SDL_APP_CONTINUE;
 }
 
-} // namespace flb
+} // namespace atl

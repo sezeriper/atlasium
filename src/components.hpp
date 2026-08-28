@@ -7,7 +7,7 @@
 
 #include "culling.hpp"
 
-namespace flb
+namespace atl
 {
 namespace component
 {
@@ -32,7 +32,7 @@ struct Position
 
 struct TextureHandle
 {
-  flb::TextureHandle value;
+  atl::TextureHandle value;
 };
 
 struct Visible
@@ -41,7 +41,7 @@ struct Visible
 
 struct BoundingSphere
 {
-  flb::BoundingSphere value;
+  atl::BoundingSphere value;
 };
 
 struct HorizonCullingPoint
@@ -50,4 +50,4 @@ struct HorizonCullingPoint
 };
 
 } // namespace component
-} // namespace flb
+} // namespace atl

@@ -11,7 +11,7 @@
 #include <span>
 #include <utility>
 
-namespace flb
+namespace atl
 {
 
 namespace
@@ -252,4 +252,4 @@ void TileLoader::workerLoop(std::stop_token stopToken)
   }
 }
 
-} // namespace flb
+} // namespace atl

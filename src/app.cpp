@@ -3,7 +3,7 @@
 
 #include <cmath>
 
-using namespace flb;
+using namespace atl;
 
 SDL_AppResult App::init()
 {

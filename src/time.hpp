@@ -4,7 +4,7 @@
 
 #include <string_view>
 
-namespace flb
+namespace atl
 {
 using TimePoint = Uint64;
 using Duration = Uint64;
@@ -33,4 +33,4 @@ private:
   std::string_view msg;
   TimePoint start;
 };
-} // namespace flb
+} // namespace atl

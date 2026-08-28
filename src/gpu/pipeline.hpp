@@ -13,7 +13,7 @@ namespace
 {
 SDL_GPUShader* createShader(SDL_GPUDevice* device, const std::filesystem::path& path, SDL_ShaderCross_ShaderStage stage)
 {
-  const auto shaderSrc = flb::loadFileText(path);
+  const auto shaderSrc = atl::loadFileText(path);
   if (shaderSrc.empty())
   {
     return NULL;
@@ -56,7 +56,7 @@ SDL_GPUShader* createShader(SDL_GPUDevice* device, const std::filesystem::path& 
 } // namespace
 
 // I defined the vertex and index here because the pipeline directly depends on it
-namespace flb
+namespace atl
 {
 namespace gpu
 {
@@ -197,4 +197,4 @@ private:
 };
 
 } // namespace gpu
-} // namespace flb
+} // namespace atl

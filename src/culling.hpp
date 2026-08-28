@@ -3,7 +3,7 @@
 #include "camera.hpp"
 #include "math.hpp"
 
-namespace flb
+namespace atl
 {
 
 struct Plane
@@ -125,4 +125,4 @@ static constexpr bool isOccluded(
   return isOccludedByHorizon(cameraPosition, horizonCullingPoint);
 }
 
-} // namespace flb
+} // namespace atl

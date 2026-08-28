@@ -8,7 +8,7 @@
 #include <optional>
 #include <utility>
 
-namespace flb
+namespace atl
 {
 
 // A fixed-capacity cache with bounded probe LRU eviction using open addressing and linear probing.
@@ -140,4 +140,4 @@ private:
   Hasher hasher;
 };
 
-} // namespace flb
+} // namespace atl

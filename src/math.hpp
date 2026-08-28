@@ -6,7 +6,7 @@
 #include <glm/gtc/constants.hpp>
 #include <numbers>
 
-namespace flb
+namespace atl
 {
 constexpr double SQRT_2 = 1.4142135623730951;
 constexpr double PI = std::numbers::pi_v<double>;
@@ -178,4 +178,4 @@ static inline ECEFCoords tileToECEF(std::uint32_t tile_zoom, double tile_x, doub
 
   return {x, y, z};
 }
-} // namespace flb
+} // namespace atl

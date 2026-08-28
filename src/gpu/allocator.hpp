@@ -7,7 +7,7 @@
 #include <span>
 #include <vector>
 
-namespace flb
+namespace atl
 {
 namespace gpu
 {
@@ -282,4 +282,4 @@ private:
   }
 };
 } // namespace gpu
-} // namespace flb
+} // namespace atl

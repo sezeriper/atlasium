@@ -10,7 +10,7 @@
 #include <SDL3/SDL.h>
 #include <entt/entt.hpp>
 
-namespace flb
+namespace atl
 {
 namespace gpu
 {
@@ -42,4 +42,4 @@ private:
   SDL_GPUBuffer* tileIndexBuffer = nullptr;
 };
 
-} // namespace flb
+} // namespace atl

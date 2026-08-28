@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(flightboard CXX)
+project(atlasium CXX)
 
 include(ExternalProject)
 
@@ -88,34 +88,34 @@ set_target_properties(TurboJpeg::TurboJpeg PROPERTIES
 # 5. Tell CMake that this imported target cannot be resolved until the external project finishes
 add_dependencies(TurboJpeg::TurboJpeg libjpeg-turbo_ext)
 
-add_executable(flightboard
+add_executable(atlasium
   src/main.cpp
   src/app.cpp
   src/gpu/renderer.cpp
   src/tile_loader.cpp
 )
-add_dependencies(flightboard libjpeg-turbo_ext)
+add_dependencies(atlasium libjpeg-turbo_ext)
 
-target_compile_definitions(flightboard PRIVATE
+target_compile_definitions(atlasium PRIVATE
     $<$<CONFIG:Debug>:DEBUG>
     $<$<CONFIG:Release>:NDEBUG>
 )
-target_compile_options(flightboard PRIVATE
+target_compile_options(atlasium PRIVATE
     $<$<CONFIG:Release>:-O3 -march=native -g -fno-omit-frame-pointer>
 )
 
-# target_compile_definitions(flightboard PRIVATE GLM_FORCE_INTRINSICS)
+# target_compile_definitions(atlasium PRIVATE GLM_FORCE_INTRINSICS)
 
-# ThreadSanitizer build (optional): cmake -B build -DFLIGHTBOARD_TSAN=ON
-option(FLIGHTBOARD_TSAN "Build with ThreadSanitizer" OFF)
-if(FLIGHTBOARD_TSAN)
-  target_compile_options(flightboard PRIVATE -fsanitize=thread -fno-omit-frame-pointer)
-  target_link_options(flightboard PRIVATE -fsanitize=thread)
+# ThreadSanitizer build (optional): cmake -B build -DATLASIUM_TSAN=ON
+option(ATLASIUM_TSAN "Build with ThreadSanitizer" OFF)
+if(ATLASIUM_TSAN)
+  target_compile_options(atlasium PRIVATE -fsanitize=thread -fno-omit-frame-pointer)
+  target_link_options(atlasium PRIVATE -fsanitize=thread)
 endif()
 
-target_include_directories(flightboard PRIVATE "${LIBJPEG_INSTALL_DIR}/include" "src" "external/concurrentqueue")
+target_include_directories(atlasium PRIVATE "${LIBJPEG_INSTALL_DIR}/include" "src" "external/concurrentqueue")
 
-target_link_libraries(flightboard PRIVATE
+target_link_libraries(atlasium PRIVATE
   glm
   SDL3::SDL3-static
   SDL3_shadercross::SDL3_shadercross

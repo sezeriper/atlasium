@@ -9,7 +9,7 @@
 #include <limits>
 #include <vector>
 
-namespace flb
+namespace atl
 {
 struct NodeCoords
 {
@@ -162,4 +162,4 @@ private:
     }
   }
 };
-} // namespace flb
+} // namespace atl

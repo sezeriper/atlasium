@@ -20,7 +20,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace flb
+namespace atl
 {
 class TileManager
 {
@@ -313,4 +313,4 @@ private:
       tileLoader.outstandingCount());
   }
 };
-} // namespace flb
+} // namespace atl

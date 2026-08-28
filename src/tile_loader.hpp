@@ -17,7 +17,7 @@
 #include <unordered_set>
 #include <vector>
 
-namespace flb
+namespace atl
 {
 
 // rgba empty = failure (missing file or decode error).
@@ -90,4 +90,4 @@ private:
   std::atomic<std::uint64_t> droppedAtCap_{0};
 };
 
-} // namespace flb
+} // namespace atl

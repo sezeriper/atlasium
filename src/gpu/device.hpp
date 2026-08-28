@@ -4,7 +4,7 @@
 #include <SDL3/SDL_gpu.h>
 #include <glm/glm.hpp>
 
-namespace flb
+namespace atl
 {
 namespace gpu
 {
@@ -80,4 +80,4 @@ private:
   SDL_GPUTexture* depthTexture = NULL;
 };
 } // namespace gpu
-} // namespace flb
+} // namespace atl

@@ -8,7 +8,7 @@
 #include <span>
 #include <vector>
 
-namespace flb
+namespace atl
 {
 
 static std::vector<NodeCoords> getIntersectingTileCoords(const TilesetDescription& description)
@@ -335,4 +335,4 @@ static std::vector<glm::dvec3> getTileOrigins(const std::vector<NodeCoords>& til
   }
   return origins;
 }
-} // namespace flb
+} // namespace atl

@@ -3,7 +3,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_gpu.h>
 
-namespace flb
+namespace atl
 {
 namespace gpu
 {
@@ -40,4 +40,4 @@ private:
 };
 
 } // namespace gpu
-} // namespace flb
+} // namespace atl

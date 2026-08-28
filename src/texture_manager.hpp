@@ -6,7 +6,7 @@
 #include <limits>
 #include <vector>
 
-namespace flb
+namespace atl
 {
 
 struct TextureHandle
@@ -113,4 +113,4 @@ private:
   }
 };
 
-} // namespace flb
+} // namespace atl

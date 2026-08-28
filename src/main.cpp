@@ -10,7 +10,7 @@
 SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
 {
   // must be deleted in SDL_AppQuit
-  auto app = new flb::App();
+  auto app = new atl::App();
   SDL_AppResult result = app->init();
   if (result != SDL_APP_CONTINUE)
   {
@@ -19,13 +19,13 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
   }
   *appstate = app;
 
-  app->lastFrame = flb::now();
+  app->lastFrame = atl::now();
   return SDL_APP_CONTINUE;
 }
 
 SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
 {
-  auto* app = static_cast<flb::App*>(appstate);
+  auto* app = static_cast<atl::App*>(appstate);
   SDL_AppResult result = app->handleEvent(event);
   if (result != SDL_APP_CONTINUE)
   {
@@ -34,25 +34,25 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
   return SDL_APP_CONTINUE;
 }
 
-static flb::TimePoint lastFpsLog = 0;
+static atl::TimePoint lastFpsLog = 0;
 static Uint64 frameCount = 0;
 SDL_AppResult SDL_AppIterate(void* appstate)
 {
-  auto* app = static_cast<flb::App*>(appstate);
+  auto* app = static_cast<atl::App*>(appstate);
 
-  const flb::TimePoint now = flb::now();
-  const flb::Duration dt = now - app->lastFrame;
+  const atl::TimePoint now = atl::now();
+  const atl::Duration dt = now - app->lastFrame;
   app->lastFrame = now;
 
-  if (flb::toSeconds(now - lastFpsLog) >= 1.0 && frameCount != 0)
+  if (atl::toSeconds(now - lastFpsLog) >= 1.0 && frameCount != 0)
   {
-    double fps = static_cast<double>(frameCount) / flb::toSeconds(now - lastFpsLog);
+    double fps = static_cast<double>(frameCount) / atl::toSeconds(now - lastFpsLog);
     SDL_Log("FPS: %.2f", fps);
     lastFpsLog = now;
     frameCount = 0;
   }
 
-  SDL_AppResult result = app->update(flb::toSeconds(dt));
+  SDL_AppResult result = app->update(atl::toSeconds(dt));
   if (result != SDL_APP_CONTINUE)
   {
     if (result == SDL_APP_SUCCESS)
@@ -82,7 +82,7 @@ SDL_AppResult SDL_AppIterate(void* appstate)
 
 void SDL_AppQuit(void* appstate, SDL_AppResult result)
 {
-  auto app = (flb::App*)appstate;
+  auto app = (atl::App*)appstate;
   if (app)
   {
     app->cleanup();

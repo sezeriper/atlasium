@@ -4,14 +4,14 @@
 
 #include <SDL3/SDL.h>
 
-namespace flb
+namespace atl
 {
 class Window
 {
 public:
   SDL_AppResult init()
   {
-    window = SDL_CreateWindow("flightboard v0.0.1", 1280, 720, SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE);
+    window = SDL_CreateWindow("atlasium v0.0.1", 1280, 720, SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE);
     if (window == NULL)
     {
       SDL_Log("CreateWindow failed %s", SDL_GetError());
@@ -41,4 +41,4 @@ public:
 private:
   SDL_Window* window;
 };
-} // namespace flb
+} // namespace atl

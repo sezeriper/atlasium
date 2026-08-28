@@ -47,7 +47,7 @@ inline const char* parseInt(const char* ptr, const char* end, int& value)
 }
 } // namespace
 
-namespace flb
+namespace atl
 {
 /**
  * Reads the diffuse texture from the MTL file associated with the OBJ.
@@ -300,4 +300,4 @@ static std::pair<std::vector<gpu::Vertex>, std::vector<gpu::Index>> loadOBJ(cons
 
   return {vertices, indices};
 }
-} // namespace flb
+} // namespace atl
