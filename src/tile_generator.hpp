@@ -5,6 +5,7 @@
 #include "math.hpp"
 
 #include <filesystem>
+#include <span>
 #include <vector>
 
 namespace flb
