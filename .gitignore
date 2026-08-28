@@ -1,5 +1,6 @@
 .cache
 build
+perf.data*
 imgui.ini
 .vscode
 .DS_Store
