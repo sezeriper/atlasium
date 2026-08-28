@@ -35,19 +35,6 @@ add_subdirectory(external/SDL_shadercross EXCLUDE_FROM_ALL)
 # add glm
 add_subdirectory(external/glm)
 
-# Add imgui
-set(imgui_SOURCE_DIR "${CMAKE_SOURCE_DIR}/external/imgui")
-add_library(imgui
-  ${imgui_SOURCE_DIR}/imgui.cpp
-  ${imgui_SOURCE_DIR}/imgui_draw.cpp
-  ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-  ${imgui_SOURCE_DIR}/imgui_tables.cpp
-  ${imgui_SOURCE_DIR}/imgui_demo.cpp
-  ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
-  ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlgpu3.cpp)
-target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
-target_link_libraries(imgui PRIVATE SDL3::SDL3)
-
 set(ENTT_NO_MIXIN ON)
 # disable asserts and exceptions if Release build
 if (CMAKE_BUILD_TYPE STREQUAL "Release")
@@ -55,18 +42,6 @@ if (CMAKE_BUILD_TYPE STREQUAL "Release")
   set(ENTT_NO_EXCEPTION ON)
 endif()
 add_subdirectory(external/entt)
-
-add_subdirectory(external/zlib)
-include_directories(
-    "${CMAKE_CURRENT_BINARY_DIR}/external/zlib"
-    "${CMAKE_CURRENT_SOURCE_DIR}/external/zlib"
-)
-set(ZLIB_INCLUDE_DIR
-    "${CMAKE_CURRENT_BINARY_DIR}/external/zlib"
-    "${CMAKE_CURRENT_SOURCE_DIR}/external/zlib"
-)
-set(ZLIB_LIBRARY zlibstatic)
-add_subdirectory(external/libpng)
 
 # 1. Handle platform-specific naming FIRST so we can use it in BUILD_BYPRODUCTS
 if(MSVC)
@@ -134,9 +109,8 @@ target_include_directories(flightboard PRIVATE "${LIBJPEG_INSTALL_DIR}/include" 
 
 target_link_libraries(flightboard PRIVATE
   glm
-  imgui
+  SDL3::SDL3-static
   SDL3_shadercross::SDL3_shadercross
   EnTT
-  png_static
   TurboJpeg::TurboJpeg
 )

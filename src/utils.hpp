@@ -4,8 +4,6 @@
 
 #include <turbojpeg.h>
 
-#include <png.h>
-#include <zlib.h>
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_gpu.h>
@@ -111,29 +109,6 @@ static inline bool loadJPG(tjhandle handle, const std::span<std::byte> jpegData,
   return true;
 }
 
-/**
- * Reads png files into Texture struct using libpng.
- */
-// static Texture loadPNG(const std::filesystem::path& path)
-// {
-//   png_image image{};
-//   image.version = PNG_IMAGE_VERSION;
-//   if (png_image_begin_read_from_file(&image, path.string().c_str()) == 0) {
-//     SDL_Log("png_image_begin_read_from_file failed on file %s: %s", path.string().c_str(), image.message);
-//     return { 0, 0, nullptr };
-//   }
-
-//   image.format = PNG_FORMAT_RGBA;
-//   std::unique_ptr<std::byte[]> buffer = std::make_unique_for_overwrite<std::byte[]>(PNG_IMAGE_SIZE(image));
-
-//   if (png_image_finish_read(&image, NULL, buffer.get(), 0, NULL) == 0) {
-//     SDL_Log("png_image_finish_read failed: %s", image.message);
-//     png_image_free(&image);
-//     return { 0, 0, nullptr };
-//   }
-
-//   return { image.width, image.height, std::move(buffer) };
-// }
 
 static inline std::string loadFileText(const std::filesystem::path& path)
 {

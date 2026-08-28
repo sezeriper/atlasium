@@ -1,10 +1,6 @@
 [submodule "external/SDL"]
 	path = external/SDL
 	url = https://github.com/libsdl-org/SDL.git
-[submodule "external/imgui"]
-	path = external/imgui
-	url = https://github.com/ocornut/imgui.git
-	branch = docking
 [submodule "external/SDL_shadercross"]
 	path = external/SDL_shadercross
 	url = https://github.com/libsdl-org/SDL_shadercross.git
@@ -14,9 +10,3 @@
 [submodule "external/entt"]
 	path = external/entt
 	url = https://github.com/skypjack/entt.git
-[submodule "external/libpng"]
-	path = external/libpng
-	url = https://github.com/pnggroup/libpng.git
-[submodule "external/zlib"]
-	path = external/zlib
-	url = https://github.com/madler/zlib.git
