@@ -49,7 +49,7 @@ using ECEFCoords = glm::dvec3;
  * Returns the surface normal vector for the given geographic coordinates (latitude and longitude) on the WGS84
  * ellipsoid.
  */
-static glm::vec3 getSurfaceNormal(const GeoCoords& geo)
+static inline glm::vec3 getSurfaceNormal(const GeoCoords& geo)
 {
   const double latRad = glm::radians(geo.latitude);
   const double lonRad = glm::radians(geo.longitude);
@@ -67,7 +67,7 @@ static glm::vec3 getSurfaceNormal(const GeoCoords& geo)
   return glm::normalize(glm::dvec3(x, y, z));
 }
 
-static NodeCoords geoToTileCoords(const GeoCoords& from, const std::uint32_t& zoom)
+static inline NodeCoords geoToTileCoords(const GeoCoords& from, std::uint32_t zoom)
 {
   const double latitude = glm::clamp(from.latitude, MIN_LATITUDE, MAX_LATITUDE);
   const double longitude = glm::clamp(from.longitude, MIN_LONGITUDE, MAX_LONGITUDE);
@@ -85,7 +85,7 @@ static NodeCoords geoToTileCoords(const GeoCoords& from, const std::uint32_t& zo
 /**
  * Converts geographic coordinates (latitude and longitude) to ECEF (Earth-Centered, Earth-Fixed) coordinates.
  */
-static ECEFCoords geoToECEF(const GeoCoords& geo)
+static inline ECEFCoords geoToECEF(const GeoCoords& geo)
 {
   const double latRad = glm::radians(geo.latitude);
   const double lonRad = glm::radians(geo.longitude);
@@ -109,7 +109,7 @@ static ECEFCoords geoToECEF(const GeoCoords& geo)
  * Converts geographic coordinates (latitude and longitude) and height above ellipsoid to
  * ECEF (Earth-Centered, Earth-Fixed) coordinates.
  */
-static ECEFCoords geoToECEF(const GeoCoords& geo, double height)
+static inline ECEFCoords geoToECEF(const GeoCoords& geo, double height)
 {
   const double latRad = glm::radians(geo.latitude);
   const double lonRad = glm::radians(geo.longitude);
@@ -130,9 +130,35 @@ static ECEFCoords geoToECEF(const GeoCoords& geo, double height)
 }
 
 /**
+ * Converts ECEF (Earth-Centered, Earth-Fixed) coordinates to geographic coordinates.
+ * Uses fixed-point iteration (Bowring's method) and returns latitude/longitude in degrees.
+ */
+static inline GeoCoords ecefToGeo(const ECEFCoords& position)
+{
+  constexpr double a = SEMI_MAJOR;
+  constexpr double b = SEMI_MINOR;
+  constexpr double e2 = 1.0 - (b * b) / (a * a);
+
+  const double longitude = glm::degrees(std::atan2(position.y, position.x));
+
+  const double p = std::sqrt(position.x * position.x + position.y * position.y);
+  double latitude = std::atan2(position.z, p * (1.0 - e2));
+
+  for (int i = 0; i < 8; ++i)
+  {
+    const double sinLat = std::sin(latitude);
+    const double N = a / std::sqrt(1.0 - e2 * sinLat * sinLat);
+    const double height = p / std::cos(latitude) - N;
+    latitude = std::atan2(position.z, p * (1.0 - e2 * N / (N + height)));
+  }
+
+  return {glm::degrees(latitude), longitude};
+}
+
+/**
  * Converts fractional tile coordinates to geographic coordinates (latitude and longitude) in radians.
  */
-static ECEFCoords tileToECEF(std::uint32_t tile_zoom, double tile_x, double tile_y)
+static inline ECEFCoords tileToECEF(std::uint32_t tile_zoom, double tile_x, double tile_y)
 {
   const double n = glm::pow(2.0, tile_zoom);
   const double lon = (tile_x / n) * 2.0 * PI - PI;

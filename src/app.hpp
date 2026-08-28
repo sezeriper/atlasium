@@ -28,9 +28,6 @@ private:
   Renderer renderer;
   gpu::Allocator allocator;
 
-  float mouseSensitivity = 0.006f;
-  float keyboardSensitivity = 4.0f;
-  float scrollSensitivity = 0.6f;
   FPSCamera camera;
   entt::registry registry;
 

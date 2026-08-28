@@ -1,7 +1,7 @@
 #include "app.hpp"
 #include "math.hpp"
 
-#include <glm/ext/vector_common.hpp>
+#include <cmath>
 
 using namespace flb;
 
@@ -30,7 +30,10 @@ SDL_AppResult App::init()
 
     tileManager.init(&registry, &allocator);
 
-    renderer.initDebugSphere(allocator);
+    if (renderer.initDebugSphere(allocator) != SDL_APP_CONTINUE)
+    {
+      SDL_Log("Failed to initialize debug sphere; debug rendering disabled");
+    }
     renderer.initTileIndexBuffer(allocator);
   }
 
@@ -77,15 +80,9 @@ SDL_AppResult App::handleEvent(SDL_Event* event)
 
   if (event->type == SDL_EVENT_MOUSE_WHEEL)
   {
-    const auto scrollAmount = glm::abs(event->wheel.y);
-    const auto direction = event->wheel.y > 0.0f ? 1.0f : -1.0f;
-
-    if (direction > 0.0f)
-      camera.speed *= scrollAmount * 5.0f;
-    else
-      camera.speed /= scrollAmount * 5.0f;
-
-    camera.speed = glm::max(camera.speed, 10.0);
+    constexpr float scrollFactor = 1.5f;
+    camera.speed *= std::pow(scrollFactor, event->wheel.y);
+    camera.speed = glm::clamp(camera.speed, 10.0, 1'000'000.0);
     return SDL_APP_CONTINUE;
   }
 
@@ -94,6 +91,9 @@ SDL_AppResult App::handleEvent(SDL_Event* event)
 
 SDL_AppResult App::update(float dt)
 {
+  // Keep the camera's up vector aligned with the surface normal as it moves around the globe.
+  camera.up = getSurfaceNormal(ecefToGeo(camera.position));
+
   const bool* keyStates = SDL_GetKeyboardState(NULL);
   camera.updateKeyboard(dt, keyStates);
 
