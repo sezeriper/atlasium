@@ -10,11 +10,8 @@
 
 namespace flb
 {
-/**
- * Returns the content directory: <directory-of-the-executable>/content if it exists, otherwise the
- * CWD-relative "content" directory (the developer workflow of running the binary from the repo root).
- */
-static inline const std::filesystem::path& contentRoot()
+// SDL_GetBasePath() is SDL-owned/cached — never free it; `inline` so all TUs share one result.
+inline const std::filesystem::path& contentRoot()
 {
   static const std::filesystem::path root = []
   {
@@ -22,7 +19,6 @@ static inline const std::filesystem::path& contentRoot()
     if (base != NULL)
     {
       std::filesystem::path p = std::filesystem::path(base) / "content";
-      SDL_free((void*)base);
       if (std::filesystem::exists(p))
       {
         return p;
