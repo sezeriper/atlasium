@@ -128,6 +128,15 @@ SDL_AppResult Renderer::init(SDL_Window* window)
     return SDL_APP_FAILURE;
   }
 
+  // Render in linear and let the hardware encode linear->sRGB on swapchain write.
+  // The pipelines below read SDL_GetGPUSwapchainTextureFormat, so this must run
+  // before they are created.
+  if (!SDL_SetGPUSwapchainParameters(
+        device.getPtr(), window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR_LINEAR, SDL_GPU_PRESENTMODE_VSYNC))
+  {
+    SDL_Log("SetGPUSwapchainParameters(SDR_LINEAR) failed: %s", SDL_GetError());
+  }
+
   gpu::PipelineConfig mainConfig{
     .vertexShaderPath = contentRoot() / "shaders" / "lighting_basic.vert.hlsl",
     .fragmentShaderPath = contentRoot() / "shaders" / "lighting_basic.frag.hlsl",
