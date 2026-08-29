@@ -26,11 +26,23 @@ set(SDL_DYNAMIC_API OFF)
 set(SDL_X11_XTEST OFF)
 add_subdirectory(external/SDL EXCLUDE_FROM_ALL)
 
+# The vendored DXC is based on an older LLVM that specializes
+# std::is_nothrow_constructible. Xcode 26 diagnoses that as an error.
+if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  set(ATLASIUM_SAVED_CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+  string(APPEND CMAKE_CXX_FLAGS " -Wno-invalid-specialization")
+endif()
+
 # Add SDL_shadercross
 set(SDLSHADERCROSS_VENDORED ON CACHE BOOL "Use vendored dependencies" FORCE)
 set(SDLSHADERCROSS_SPIRVCROSS_SHARED ON CACHE BOOL "Link to shared library variants of dependencies" FORCE)
 # set(SDLSHADERCROSS_DXC OFF CACHE BOOL "Enable HLSL compilation via DXC" FORCE)
 add_subdirectory(external/SDL_shadercross EXCLUDE_FROM_ALL)
+if(DEFINED ATLASIUM_SAVED_CMAKE_CXX_FLAGS)
+  set(CMAKE_CXX_FLAGS "${ATLASIUM_SAVED_CMAKE_CXX_FLAGS}")
+  unset(ATLASIUM_SAVED_CMAKE_CXX_FLAGS)
+endif()
+
 
 # add glm
 add_subdirectory(external/glm)
