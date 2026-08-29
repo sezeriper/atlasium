@@ -15,13 +15,16 @@
 namespace atl
 {
 
-void TileManager::init(entt::registry* registry, gpu::Allocator* allocator)
+void TileManager::init(entt::registry* registry, gpu::Allocator* allocator, std::filesystem::path tileRoot)
 {
   assert(registry != nullptr);
   assert(allocator != nullptr);
   registry_ = registry;
   allocator_ = allocator;
-  streamer_.init(allocator, contentRoot() / "tiles" / "eskisehir", TileDecodePool::defaultWorkerCount());
+  streamer_.init(
+    allocator,
+    tileRoot.empty() ? contentRoot() / "tiles" / "eskisehir" : std::move(tileRoot),
+    TileDecodePool::defaultWorkerCount());
   streamer_.start();
 
   registry_->group<component::Position, component::VertexBuffer, component::Texture, component::UVTransform>();
@@ -30,14 +33,7 @@ void TileManager::init(entt::registry* registry, gpu::Allocator* allocator)
 void TileManager::cleanup()
 {
   streamer_.stop();
-  geometryCache_.clear(
-    [this](NodeCoords, entt::entity entity)
-    {
-      if (entity != entt::null)
-      {
-        destroyGeometry(entity);
-      }
-    });
+  geometryCache_.clear([this](NodeCoords, entt::entity entity) { destroyGeometry(entity); });
 }
 
 void TileManager::update(const Camera& camera, TimePoint now)
@@ -55,6 +51,12 @@ void TileManager::update(const Camera& camera, TimePoint now)
     const entt::entity entity = ensureGeometry(plannedTile.geometry, now);
     if (entity == entt::null)
     {
+      SDL_LogError(
+        SDL_LOG_CATEGORY_APPLICATION,
+        "Failed to ensure geometry for tile %u,%u at level %u",
+        plannedTile.geometry.x,
+        plannedTile.geometry.y,
+        plannedTile.geometry.level);
       continue;
     }
 
@@ -65,13 +67,9 @@ void TileManager::update(const Camera& camera, TimePoint now)
       continue;
     }
 
-    const gpu::TextureHandle* sourceTexture = streamer_.texture(plannedTile.textureSource);
-    if (sourceTexture == nullptr || sourceTexture->texture == nullptr)
-    {
-      continue;
-    }
-
-    registry_->emplace_or_replace<component::Texture>(entity, sourceTexture->texture);
+    assert(streamer_.assets().isResident(plannedTile.textureSource));
+    const gpu::TextureHandle& sourceTexture = *streamer_.texture(plannedTile.textureSource);
+    registry_->emplace_or_replace<component::Texture>(entity, sourceTexture.texture);
     registry_->emplace_or_replace<component::UVTransform>(
       entity, calculateTileUVTransform(plannedTile.geometry, plannedTile.textureSource));
     registry_->emplace<component::Visible>(entity);
@@ -120,7 +118,7 @@ entt::entity TileManager::ensureGeometry(NodeCoords coords, TimePoint now)
   registry_->emplace<component::HorizonCullingPoint>(entity, horizonCullingPoint);
 
   const auto evicted = geometryCache_.insert(coords, entity, now);
-  if (evicted.has_value() && evicted->second != entt::null)
+  if (evicted.has_value())
   {
     if (registry_->all_of<component::Visible>(evicted->second))
     {
@@ -141,10 +139,7 @@ entt::entity TileManager::ensureGeometry(NodeCoords coords, TimePoint now)
 void TileManager::destroyGeometry(entt::entity entity)
 {
   SDL_GPUBuffer* vertexBuffer = registry_->get<component::VertexBuffer>(entity).value;
-  if (vertexBuffer != nullptr)
-  {
-    allocator_->releaseBuffer(vertexBuffer);
-  }
+  allocator_->releaseBuffer(vertexBuffer);
   registry_->destroy(entity);
 }
 

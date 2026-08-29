@@ -35,6 +35,7 @@ public:
   float fov{75.0f};
   float aspect{1.0f};
   float near{1.0f};
+  float viewportHeight{0.0f}; // vertical pixel size of the drawing surface; drives screen-space-error LOD
 
   float yaw{0.0f};
   float pitch{0.0f};

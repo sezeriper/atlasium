@@ -19,31 +19,28 @@ constexpr double FAILURE_COOLDOWN_SECONDS = 3.0;
 void TileStreamer::init(gpu::Allocator* allocator, std::filesystem::path tileRoot, std::size_t workerCount)
 {
   assert(allocator != nullptr);
-  assert(!decodePool_.has_value());
+  assert(allocator_ == nullptr);
   allocator_ = allocator;
-  decodePool_.emplace(std::move(tileRoot), workerCount);
+  decodePool_.init(std::move(tileRoot), workerCount);
 }
 
 void TileStreamer::start()
 {
-  if (decodePool_.has_value())
-  {
-    decodePool_->start();
-  }
+  assert(allocator_ != nullptr);
+  decodePool_.start();
 }
 
 void TileStreamer::stop()
 {
-  if (decodePool_.has_value())
-  {
-    decodePool_->stop();
-  }
+  assert(allocator_ != nullptr);
+  decodePool_.stop();
   deferredResult_.reset();
   assets_.clear([this](gpu::TextureHandle texture) { releaseTexture(texture); });
 }
 
 void TileStreamer::drainResults(std::uint64_t frame, TimePoint now)
 {
+  assert(allocator_ != nullptr);
   std::size_t uploadBytes = 0;
   if (deferredResult_.has_value())
   {
@@ -62,14 +59,9 @@ void TileStreamer::drainResults(std::uint64_t frame, TimePoint now)
     uploadBytes += bytes;
   }
 
-  if (!decodePool_.has_value())
-  {
-    return;
-  }
-
   for (std::size_t resultCount = 0; resultCount < MAX_RESULTS_PER_FRAME; ++resultCount)
   {
-    auto result = decodePool_->tryPopResult();
+    auto result = decodePool_.tryPopResult();
     if (!result.has_value())
     {
       break;
@@ -92,12 +84,8 @@ void TileStreamer::drainResults(std::uint64_t frame, TimePoint now)
 
 void TileStreamer::submit(std::span<const TileRequest> requests, std::uint64_t frame, TimePoint now)
 {
+  assert(allocator_ != nullptr);
   static_cast<void>(frame);
-  if (!decodePool_.has_value())
-  {
-    return;
-  }
-
   for (const TileRequest& request : requests)
   {
     const std::optional<std::uint64_t> generation = assets_.beginRequest(request.coords, now);
@@ -106,7 +94,7 @@ void TileStreamer::submit(std::span<const TileRequest> requests, std::uint64_t f
       continue;
     }
 
-    if (!decodePool_->trySubmit({.coords = request.coords, .generation = *generation}))
+    if (!decodePool_.trySubmit({.coords = request.coords, .generation = *generation}))
     {
       assets_.cancelRequest(request.coords, *generation);
       ++queueDrops_;
@@ -118,6 +106,7 @@ void TileStreamer::submit(std::span<const TileRequest> requests, std::uint64_t f
 
 TileStreamerStats TileStreamer::stats() const
 {
+  assert(allocator_ != nullptr);
   return {
     .submitted = submitted_,
     .loaded = loaded_,
@@ -128,7 +117,7 @@ TileStreamerStats TileStreamer::stats() const
     .outstanding = assets_.inFlightCount(),
     .resident = assets_.residentCount(),
     .textureBytes = assets_.residentBytes(),
-    .decodedQueueBytes = decodePool_.has_value() ? decodePool_->queuedResultBytes() : 0,
+    .decodedQueueBytes = decodePool_.queuedResultBytes(),
   };
 }
 
@@ -185,10 +174,8 @@ bool TileStreamer::processResult(TileLoadResult&& result, std::uint64_t frame, T
 
 void TileStreamer::releaseTexture(gpu::TextureHandle texture)
 {
-  if (allocator_ != nullptr && texture.texture != nullptr)
-  {
-    allocator_->releaseTexture(texture.texture);
-  }
+  assert(texture.texture != nullptr);
+  allocator_->releaseTexture(texture.texture);
 }
 
 TimePoint TileStreamer::retryAt(TimePoint now) const

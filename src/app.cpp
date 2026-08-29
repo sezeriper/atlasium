@@ -26,6 +26,10 @@ SDL_AppResult App::init()
     // camera.position = geoToECEF(startCoords, 1'000'000.0);
     camera.position = geoToECEF(startCoords);
     camera.up = getSurfaceNormal(startCoords);
+    int pixelWidth = 0;
+    int pixelHeight = 0;
+    SDL_GetWindowSizeInPixels(window.getPtr(), &pixelWidth, &pixelHeight);
+    camera.viewportHeight = static_cast<float>(pixelHeight);
     camera.speed = 3000.0;
 
     tileManager.init(&registry, &allocator);
@@ -61,6 +65,7 @@ SDL_AppResult App::handleEvent(SDL_Event* event)
     auto width = event->window.data1;
     auto height = event->window.data2;
     camera.aspect = static_cast<float>(width) / static_cast<float>(height);
+    camera.viewportHeight = static_cast<float>(height);
 
     SDL_AppResult result = renderer.getDevice().createDepthTexture(width, height);
     if (result != SDL_APP_CONTINUE)

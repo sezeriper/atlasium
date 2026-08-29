@@ -1,5 +1,10 @@
+#include "camera.hpp"
+#include "components.hpp"
+#include "math.hpp"
 #include "tile_asset_store.hpp"
 #include "tile_decode_pool.hpp"
+#include "tile_lod_selector.hpp"
+#include "tile_manager.hpp"
 #include "tile_planner.hpp"
 #include "tile_streaming_types.hpp"
 #include "tile_uv.hpp"
@@ -294,6 +299,51 @@ void testUV()
     "UV ancestor mapping selects the expected subregion");
 }
 
+static std::uint32_t maxLeafLevel(const std::vector<NodeCoords>& leaves)
+{
+  std::uint32_t maxLevel = 0;
+  for (const NodeCoords& coords : leaves)
+  {
+    maxLevel = std::max(maxLevel, coords.level);
+  }
+  return maxLevel;
+}
+
+void testLodSse()
+{
+  // Pure-math contract for Cesium-style SSE refinement: leaf depth must respond to fov, viewport
+  // height, and camera altitude (SSE = geometricError * viewportHeight / (distance * 2*tan(fov/2))).
+  const auto maxLeafLevelAt = [](float fov, float viewportHeight, double altitude)
+  {
+    const GeoCoords geo{39.81, 30.53};
+    Camera camera;
+    camera.position = geoToECEF(geo, altitude);
+    camera.up = getSurfaceNormal(geo);
+    camera.yaw = 0.0f;
+    camera.pitch = glm::radians(-60.0f);
+    camera.aspect = 16.0f / 9.0f;
+    camera.near = 1.0f;
+    camera.fov = fov;
+    camera.viewportHeight = viewportHeight;
+    return maxLeafLevel(TileLodSelector().selectVisibleLeaves(camera));
+  };
+
+  expect(maxLeafLevelAt(75.0f, 1080.0f, 1000.0) > 0, "SSE selection returns visible leaves at baseline");
+
+  // Smaller fov enlarges every tile's projected error → refinement goes deeper (measured: level 17 vs 15).
+  expect(
+    maxLeafLevelAt(3.0f, 1080.0f, 1000.0) > maxLeafLevelAt(75.0f, 1080.0f, 1000.0),
+    "narrower fov refines deeper");
+  // A taller drawing surface raises every tile's SSE (measured: level 17 vs 15).
+  expect(
+    maxLeafLevelAt(75.0f, 43200.0f, 1000.0) > maxLeafLevelAt(75.0f, 1080.0f, 1000.0),
+    "taller viewport refines deeper");
+  // Farther away → smaller SSE → coarser selection.
+  expect(
+    maxLeafLevelAt(75.0f, 1080.0f, 1000.0) > maxLeafLevelAt(75.0f, 1080.0f, 5000.0),
+    "higher camera stays coarser");
+}
+
 template <typename Predicate>
 bool waitUntil(Predicate&& predicate, std::chrono::milliseconds timeout = 2s)
 {
@@ -364,14 +414,16 @@ void testDecodePool()
   const std::filesystem::path fixtureRoot = ATLASIUM_TEST_TILE_ROOT;
 
   {
-    TileDecodePool pool(fixtureRoot, 1);
+    TileDecodePool pool;
+    pool.init(fixtureRoot, 1);
     expect(!pool.trySubmit({node(1, 0, 0), 1}), "decode pool rejects pre-start request");
   }
 
   {
     TileDecodePoolLimits limits;
     limits.maxQueuedRequests = 1;
-    TileDecodePool pool(fixtureRoot, 1, limits);
+    TileDecodePool pool;
+    pool.init(fixtureRoot, 1, limits);
     pool.start();
     bool rejected = false;
     for (std::uint32_t i = 0; i < 8192; ++i)
@@ -381,7 +433,8 @@ void testDecodePool()
   }
 
   {
-    TileDecodePool pool(fixtureRoot, 1);
+    TileDecodePool pool;
+    pool.init(fixtureRoot, 1);
     pool.start();
     expect(pool.trySubmit({node(1, 0, 0), 42}), "decode pool accepts source fixture");
     const auto result = popEventually(pool);
@@ -408,7 +461,8 @@ void testDecodePool()
     }
     expect(writeOneByOneJpeg(invalidSize), "creates a valid one-by-one JPEG fixture");
 
-    TileDecodePool pool(root.path, 1);
+    TileDecodePool pool;
+    pool.init(root.path, 1);
     pool.start();
     for (std::uint64_t generation = 1; generation <= 4; ++generation)
       expect(
@@ -432,7 +486,8 @@ void testDecodePool()
   {
     TileDecodePoolLimits limits{
       .maxQueuedRequests = 2, .maxQueuedResults = 1, .maxDecodedResultBytes = TILE_RGBA_BYTES};
-    TileDecodePool pool(fixtureRoot, 1, limits);
+    TileDecodePool pool;
+    pool.init(fixtureRoot, 1, limits);
     pool.start();
     expect(
       pool.trySubmit({node(1, 0, 0), 1}) && pool.trySubmit({node(1, 0, 1), 2}),
@@ -447,7 +502,8 @@ void testDecodePool()
   }
 
   {
-    TileDecodePool pool(fixtureRoot, 1);
+    TileDecodePool pool;
+    pool.init(fixtureRoot, 1);
     pool.start();
     const auto started = std::chrono::steady_clock::now();
     pool.stop();
@@ -457,7 +513,8 @@ void testDecodePool()
   {
     TileDecodePoolLimits limits{
       .maxQueuedRequests = 2, .maxQueuedResults = 1, .maxDecodedResultBytes = TILE_RGBA_BYTES};
-    TileDecodePool pool(fixtureRoot, 1, limits);
+    TileDecodePool pool;
+    pool.init(fixtureRoot, 1, limits);
     pool.start();
     expect(
       pool.trySubmit({node(1, 0, 0), 1}) && pool.trySubmit({node(1, 0, 1), 2}),
@@ -470,6 +527,132 @@ void testDecodePool()
     expect(std::chrono::steady_clock::now() - started < 1s, "stop wakes worker blocked on full results");
   }
 }
+
+void testFlyby()
+{
+  if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
+  {
+    expect(false, "fly-by: SDL video subsystem init");
+    return;
+  }
+
+  const std::filesystem::path tileRoot(ATLASIUM_TEST_TILE_ROOT);
+  if (!std::filesystem::exists(tileRoot))
+  {
+    // Fixture trees are local-only and git-ignored; skip rather than fail on
+    // checkouts without them.
+    SDL_Log("Skipping fly-by test: tile fixtures missing at %s", tileRoot.c_str());
+    return;
+  }
+
+  SDL_GPUDevice* device = SDL_CreateGPUDevice(
+    SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_MSL
+      | SDL_GPU_SHADERFORMAT_METALLIB,
+    false,
+    NULL);
+  expect(device != NULL, "fly-by: GPU device creation");
+  if (device == NULL)
+  {
+    return;
+  }
+
+  gpu::Allocator allocator;
+  allocator.init(device);
+
+  entt::registry registry;
+  TileManager tileManager;
+  tileManager.init(&registry, &allocator, tileRoot);
+
+  Camera camera;
+  camera.fov = 75.0f;
+  camera.aspect = 16.0f / 9.0f;
+  camera.viewportHeight = 1080.0f;
+  camera.near = 1.0f;
+
+  // Stress sweep: a serpentine across the whole downloaded fixture area
+  // (bbox from tools/azure_map_downloader/download_eskisehir.sh), with the
+  // camera facing the direction of travel. The LOD selector refines a tile while
+  // its Cesium-style screen-space error exceeds MAX_SCREEN_SPACE_ERROR_PX (32.0):
+  // SSE = geometricError * viewportHeight / (distance * 2*tan(fov/2)), distance =
+  // max(0, |cam - tileSphere.center| - radius). At 90 m altitude this descends to
+  // level-19 leaves (~76 m tiles) near the nadir, so the sweep touches tens of
+  // thousands of distinct high-LOD tiles; the cumulative load exceeds the 256 MB
+  // residency budget, cycling LRU eviction, and a 400-frame hold at the end lets
+  // the pipeline drain. Measured 2026-08: ≈14.9k tiles loaded, whole binary ≈23 s.
+  constexpr double kMinLat = 39.740466;
+  constexpr double kMaxLat = 39.81863;
+  constexpr double kMinLon = 30.467101;
+  constexpr double kMaxLon = 30.614928;
+  constexpr std::size_t kRows = 40;
+  constexpr std::size_t kFramesPerRow = 120;
+  constexpr std::size_t kHoldFrames = 400;
+
+  const auto setCamera = [&](const GeoCoords& geo, float yaw)
+  {
+    camera.position = geoToECEF(geo, 90.0);
+    camera.up = getSurfaceNormal(geo);
+    camera.yaw = yaw;
+    camera.pitch = glm::radians(-60.0f);
+  };
+
+  std::unordered_set<entt::entity> seenVisible;
+  std::size_t framesWithVisible = 0;
+  std::size_t firstViolationFrame = 0; // 0 = invariant never violated
+
+  const auto runFrame = [&](std::size_t frameIndex)
+  {
+    tileManager.update(camera, now());
+
+    std::size_t visibleThisFrame = 0;
+    for (auto [entity, texture] : registry.view<component::Visible, component::Texture>().each())
+    {
+      seenVisible.insert(entity);
+      ++visibleThisFrame;
+      if (texture.value == nullptr && firstViolationFrame == 0)
+      {
+        firstViolationFrame = frameIndex;
+      }
+    }
+    if (visibleThisFrame > 0)
+    {
+      ++framesWithVisible;
+    }
+  };
+
+  std::size_t frame = 0;
+  for (std::size_t row = 0; row < kRows; ++row)
+  {
+    const double lat = kMinLat + (kMaxLat - kMinLat) * static_cast<double>(row) / static_cast<double>(kRows - 1);
+    const bool eastward = (row % 2) == 0;
+    const float yaw = eastward ? glm::radians(-90.0f) : glm::radians(90.0f);
+    for (std::size_t i = 0; i < kFramesPerRow; ++i)
+    {
+      const double t = static_cast<double>(i) / static_cast<double>(kFramesPerRow - 1);
+      const double lon = eastward ? kMinLon + (kMaxLon - kMinLon) * t : kMaxLon - (kMaxLon - kMinLon) * t;
+      setCamera({.latitude = lat, .longitude = lon}, yaw);
+      runFrame(++frame);
+    }
+  }
+  for (std::size_t i = 0; i < kHoldFrames; ++i)
+  {
+    runFrame(++frame);
+  }
+
+  const TileStreamerStats stats = tileManager.stats();
+  expect(firstViolationFrame == 0, "fly-by: every visible tile has a resident texture");
+  expect(stats.loaded >= 6000, "fly-by: thousands of real tiles decoded and uploaded");
+  expect(stats.resident >= 512, "fly-by: textures stay resident");
+  expect(stats.textureBytes <= TileStreamer::MAX_RESIDENT_TEXTURE_BYTES, "fly-by: resident byte budget respected");
+  expect(seenVisible.size() >= 6000, "fly-by: sweep visits thousands of distinct tiles");
+  expect(framesWithVisible >= 4000, "fly-by: tiles visible during most of the sweep");
+  expect(stats.loaded > stats.resident, "fly-by: load exceeds residency, cycling LRU eviction");
+
+  tileManager.cleanup();
+  registry.clear();
+  allocator.cleanup();
+  SDL_DestroyGPUDevice(device);
+}
+
 } // namespace
 
 int main()
@@ -482,7 +665,9 @@ int main()
   testPlanner();
   testAssetStore();
   testUV();
+  testLodSse();
   testDecodePool();
+  testFlyby();
   SDL_Quit();
   if (failures != 0)
     return EXIT_FAILURE;
