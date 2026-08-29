@@ -94,11 +94,6 @@ public:
     drainResults(currentTime);
 
     // Phase 2: traverse leaves; fall back to the nearest ancestor entity, request own bytes.
-    struct PendingRequest
-    {
-      NodeCoords coords;
-      double distanceSq;
-    };
     std::vector<PendingRequest> requests;
     requests.reserve(512);
 
@@ -108,12 +103,25 @@ public:
         [this, cameraPosition, frustum, currentTime, &requests](NodeCoords coords)
         {
           auto entity = cache.get(coords, currentTime);
-          if (!entity.has_value())
+
+          const bool hasOwnBytes = entity.has_value() && registry->get<NodeCoords>(entity.value()) == coords;
+          std::uint32_t fallbackLevel = 0; // nearest loaded fallback level; 0 = none
+          if (!hasOwnBytes)
           {
             const auto ancestor = findNearestAncestor(coords, currentTime);
             if (ancestor != entt::null)
             {
-              entity = createEntityFromAncestor(coords, ancestor, currentTime);
+              fallbackLevel = registry->get<NodeCoords>(ancestor).level;
+              if (!entity.has_value())
+              {
+                entity = createEntityFromAncestor(coords, ancestor, currentTime);
+              }
+              else if (registry->get<NodeCoords>(entity.value()).level < fallbackLevel)
+              {
+                // A finer ancestor became available than the one this fallback was built
+                // from: rebuild from it so the region refines instead of staying coarse.
+                entity = createEntityFromAncestor(coords, ancestor, currentTime);
+              }
             }
           }
 
@@ -131,25 +139,25 @@ public:
             }
           }
 
-          // Request own bytes: always for entity-less leaves, otherwise only if visible;
-          // the loader dedups, enforces cooldown and the cap.
-          const bool hasOwnBytes = hasEntity && registry->get<NodeCoords>(entity.value()) == coords;
+          // Request own bytes: always for entity-less leaves, otherwise only if visible.
           if (!hasOwnBytes && (!hasEntity || visible) && tileLoader.shouldRequest(coords, currentTime))
           {
             const auto tileCenter = tileToECEF(coords.level, coords.x + 0.5, coords.y + 0.5);
             requests.push_back(PendingRequest{coords, glm::distance2(cameraPosition, tileCenter)});
+            collectAncestorRequests(coords, fallbackLevel, cameraPosition, currentTime, requests);
           }
         });
     }
 
-    // Phase 3: parents-first, nearest-first (FIFO approximation of priority).
+    // Phase 3: children-first, nearest-first — load the leaf's own (finest) data and its
+    // nearest ancestors before coarser ones, so available detail shows promptly.
     std::sort(
       requests.begin(),
       requests.end(),
       [](const PendingRequest& a, const PendingRequest& b)
       {
         if (a.coords.level != b.coords.level)
-          return a.coords.level < b.coords.level;
+          return a.coords.level > b.coords.level;
         return a.distanceSq > b.distanceSq;
       });
     for (const auto& request : requests)
@@ -165,6 +173,12 @@ public:
 private:
   static constexpr std::size_t PROBE_LIMIT = 16;
   static constexpr std::size_t TILE_RGBA_BYTES = 256 * 256 * 4;
+
+  struct PendingRequest
+  {
+    NodeCoords coords;
+    double distanceSq;
+  };
 
   entt::registry* registry;
   gpu::Allocator* allocator;
@@ -241,6 +255,29 @@ private:
         return cached.value();
     }
     return entt::null;
+  }
+
+  // Requests the missing ancestors of a leaf that has no own data yet, so it can render
+  // coarser detail instead of nothing. `aboveLevel` is the nearest loaded fallback level:
+  // only ancestors deeper than it are requested, so the region refines toward full detail
+  // once the fallback materialises. In-flight dedup and the failure cooldown bound the set.
+  void collectAncestorRequests(
+    const NodeCoords& coords,
+    std::uint32_t aboveLevel,
+    const glm::dvec3& cameraPosition,
+    TimePoint currentTime,
+    std::vector<PendingRequest>& requests)
+  {
+    for (std::uint32_t level = coords.level - 1; level > aboveLevel; --level)
+    {
+      const NodeCoords ancestor{level, coords.x >> (coords.level - level), coords.y >> (coords.level - level)};
+      if (cache.get(ancestor, currentTime).has_value())
+        continue;
+      if (!tileLoader.shouldRequest(ancestor, currentTime))
+        continue;
+      const auto center = tileToECEF(ancestor.level, ancestor.x + 0.5, ancestor.y + 0.5);
+      requests.push_back({ancestor, glm::distance2(cameraPosition, center)});
+    }
   }
 
   // Creates the entity, registers it in the cache, destroys any evicted tile.
