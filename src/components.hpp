@@ -1,7 +1,5 @@
 #pragma once
 
-#include "texture_manager.hpp"
-
 #include <SDL3/SDL_gpu.h>
 #include <glm/glm.hpp>
 
@@ -24,15 +22,15 @@ struct Texture
 {
   SDL_GPUTexture* value;
 };
+struct UVTransform
+{
+  glm::vec2 scale{1.0f, 1.0f};
+  glm::vec2 offset{0.0f, 0.0f};
+};
 
 struct Position
 {
   glm::dvec3 value;
-};
-
-struct TextureHandle
-{
-  atl::TextureHandle value;
 };
 
 struct Visible

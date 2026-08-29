@@ -25,23 +25,6 @@ struct GeoCoords
   double longitude;
 };
 
-struct BBOX
-{
-  GeoCoords min;
-  GeoCoords max;
-};
-
-/**
- * The loading algorithm will load all tiles that intersect with the zoom region for each zoom level in the range
- * [zoomMin, zoomMax].
- */
-struct TilesetDescription
-{
-  std::uint32_t tileImageSize;
-  std::uint32_t zoomMin;
-  std::uint32_t zoomMax;
-  BBOX zoomRegion;
-};
 
 using ECEFCoords = glm::dvec3;
 
@@ -67,20 +50,6 @@ static inline glm::vec3 getSurfaceNormal(const GeoCoords& geo)
   return glm::normalize(glm::dvec3(x, y, z));
 }
 
-static inline NodeCoords geoToTileCoords(const GeoCoords& from, std::uint32_t zoom)
-{
-  const double latitude = glm::clamp(from.latitude, MIN_LATITUDE, MAX_LATITUDE);
-  const double longitude = glm::clamp(from.longitude, MIN_LONGITUDE, MAX_LONGITUDE);
-
-  const double x = (longitude + 180.0) / 360.0;
-  const double sinLat = glm::sin(latitude * PI / 180.0);
-  const double y = 0.5 - glm::log((1.0 + sinLat) / (1.0 - sinLat)) / (4.0 * PI);
-
-  const double numTiles = glm::pow(2.0, zoom);
-  const std::uint32_t tileX = static_cast<std::uint32_t>(glm::floor(x * numTiles));
-  const std::uint32_t tileY = static_cast<std::uint32_t>(glm::floor(y * numTiles));
-  return {zoom, tileX, tileY};
-}
 
 /**
  * Converts geographic coordinates (latitude and longitude) to ECEF (Earth-Centered, Earth-Fixed) coordinates.

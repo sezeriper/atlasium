@@ -1,46 +1,14 @@
 #pragma once
 
 #include "culling.hpp"
-#include "gpu/pipeline.hpp"
+#include "gpu/vertex.hpp"
 #include "math.hpp"
 
-#include <filesystem>
 #include <span>
 #include <vector>
 
 namespace atl
 {
-
-static std::vector<NodeCoords> getIntersectingTileCoords(const TilesetDescription& description)
-{
-  std::vector<NodeCoords> coords;
-  BBOX bounds = description.zoomRegion;
-  for (std::uint32_t zoom = description.zoomMin; zoom <= description.zoomMax; ++zoom)
-  {
-    NodeCoords sw = geoToTileCoords(bounds.min, zoom);
-    NodeCoords ne = geoToTileCoords(bounds.max, zoom);
-
-    auto minx = sw.x;
-    auto miny = ne.y;
-
-    auto maxx = ne.x;
-    auto maxy = sw.y;
-
-    for (std::uint32_t x = minx; x <= maxx; ++x)
-    {
-      for (std::uint32_t y = miny; y <= maxy; ++y)
-      {
-        coords.emplace_back(zoom, x, y);
-      }
-    }
-  }
-  return coords;
-}
-
-static std::filesystem::path getTilePath(const std::filesystem::path& root, const NodeCoords& coords)
-{
-  return root / std::to_string(coords.level) / std::to_string(coords.x) / (std::to_string(coords.y) + ".jpeg");
-}
 
 /**
  * Generates a vertices for a given tile coordinate.
@@ -51,24 +19,17 @@ static std::filesystem::path getTilePath(const std::filesystem::path& root, cons
 constexpr gpu::Index GRID_RESOLUTION = 16;
 constexpr std::size_t NUM_VERTICES_PER_TILE = (GRID_RESOLUTION + 1) * (GRID_RESOLUTION + 1);
 constexpr std::size_t VERTEX_BUFFER_SIZE_PER_TILE = NUM_VERTICES_PER_TILE * sizeof(gpu::Vertex);
-static void generateTileVertices(
-  const NodeCoords childTile, const NodeCoords parentTile, const ECEFCoords tileCenter, std::span<gpu::Vertex> vertices)
+static void generateTileVertices(const NodeCoords tile, const ECEFCoords tileCenter, std::span<gpu::Vertex> vertices)
 {
-  const double coordx = static_cast<double>(childTile.x);
-  const double coordy = static_cast<double>(childTile.y);
+  const double coordx = static_cast<double>(tile.x);
+  const double coordy = static_cast<double>(tile.y);
 
-  const double n = glm::pow(2.0, childTile.level);
+  const double n = glm::pow(2.0, tile.level);
   constexpr double a = SEMI_MAJOR;
   constexpr double b = SEMI_MINOR;
   constexpr double e2 = 1.0 - (b * b) / (a * a);
 
-  // If no fallback occurred, levelDiff is 0, scale is 1.0, and offsets are 0.0
-  const std::uint32_t levelDiff = childTile.level - parentTile.level;
-  const double uvScale = 1.0 / static_cast<double>(1 << levelDiff);
-  const double uvOffsetX = static_cast<double>(childTile.x - (parentTile.x << levelDiff)) * uvScale;
-  const double uvOffsetY = static_cast<double>(childTile.y - (parentTile.y << levelDiff)) * uvScale;
-
-  std::uint32_t h = childTile.x * 374761393U + childTile.y * 668265263U + childTile.level * 314159265U;
+  std::uint32_t h = tile.x * 374761393U + tile.y * 668265263U + tile.level * 314159265U;
   h = (h ^ (h >> 13)) * 1274126177U;
   glm::vec3 tileColor{((h >> 16) & 0xFF) / 255.0f, ((h >> 8) & 0xFF) / 255.0f, (h & 0xFF) / 255.0f};
 
@@ -100,14 +61,11 @@ static void generateTileVertices(
         glm::dvec3(
           posDouble.x / SEMI_MAJOR_SQUARED, posDouble.y / SEMI_MAJOR_SQUARED, posDouble.z / SEMI_MINOR_SQUARED));
 
-      const float finalU = u * uvScale + uvOffsetX;
-      const float finalV = v * uvScale + uvOffsetY;
-
       const gpu::Vertex vertex{
         .position = position,
         .normal = normal,
         .color = tileColor,
-        .uv = glm::vec2{finalU, finalV},
+        .uv = glm::vec2{static_cast<float>(u), static_cast<float>(v)},
       };
       vertices[i * (GRID_RESOLUTION + 1) + j] = vertex;
     }

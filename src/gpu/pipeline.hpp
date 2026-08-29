@@ -1,11 +1,11 @@
 #pragma once
 
 #include "../utils.hpp"
+#include "vertex.hpp"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_gpu.h>
 #include <SDL3_shadercross/SDL_shadercross.h>
-#include <glm/glm.hpp>
 #include <filesystem>
 
 // Helpers
@@ -55,19 +55,10 @@ SDL_GPUShader* createShader(SDL_GPUDevice* device, const std::filesystem::path& 
 }
 } // namespace
 
-// I defined the vertex and index here because the pipeline directly depends on it
 namespace atl
 {
 namespace gpu
 {
-struct Vertex
-{
-  glm::vec3 position;
-  glm::vec3 normal;
-  glm::vec3 color;
-  glm::vec2 uv;
-};
-using Index = Uint16;
 
 struct PipelineConfig
 {

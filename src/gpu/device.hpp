@@ -13,6 +13,7 @@ struct Uniforms
   glm::mat4 viewProjection;
   glm::vec4 modelPosition;
   glm::mat4 modelTransform;
+  glm::vec4 uvTransform;
 };
 
 class Device

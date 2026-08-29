@@ -1,6 +1,7 @@
 #pragma once
 
-#include "gpu/pipeline.hpp"
+#include "gpu/vertex.hpp"
+#include "utils.hpp"
 
 #include <charconv>
 #include <filesystem>

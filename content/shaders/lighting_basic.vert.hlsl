@@ -19,6 +19,7 @@ cbuffer UniformBlock : register(b0, space1)
     float4x4 ViewProjectionMatrix : packoffset(c0);
     float4   ModelPosition        : packoffset(c4);
     float4x4 ModelMatrix          : packoffset(c5);
+    float4   UVTransform          : packoffset(c9);
 };
 VertexOutput main(VertexInput input)
 {
@@ -35,7 +36,7 @@ VertexOutput main(VertexInput input)
 
     // Cast the float4x4 down to a float3x3 inline just for the normals
     output.Normal = normalize(mul((float3x3)ModelMatrix, input.Normal));
-    output.UV = input.UV;
+    output.UV = input.UV * UVTransform.xy + UVTransform.zw;
 
     return output;
 }

@@ -1,11 +1,11 @@
 #include "gpu/renderer.hpp"
 #include "SDL3/SDL_gpu.h"
-#include <SDL3_shadercross/SDL_shadercross.h>
 #include "components.hpp"
 #include "gpu/allocator.hpp"
 #include "obj_loader.hpp"
 #include "tile_generator.hpp"
 #include "utils.hpp"
+#include <SDL3_shadercross/SDL_shadercross.h>
 #include <glm/gtc/matrix_transform.hpp>
 
 using namespace atl;
@@ -43,6 +43,7 @@ void renderMain(const gpu::RenderContext& context, entt::registry& registry, con
       .viewProjection = viewProjMat,
       .modelPosition = glm::vec4{position.value - camera.position, 1.0f},
       .modelTransform = glm::mat4{1.0f},
+      .uvTransform = glm::vec4{1.0f, 1.0f, 0.0f, 0.0f},
     };
     SDL_PushGPUVertexUniformData(context.commandBuffer, 0, &uniforms, sizeof(uniforms));
     SDL_DrawGPUIndexedPrimitives(context.renderPass, TILE_NUM_INDICES, 1, 0, 0, 0);
@@ -56,8 +57,9 @@ void renderTiles(
   gpu::bindIndexBuffer(context, tileIndexBuffer);
 
   const glm::mat4 viewProjMat = camera.getViewProjMat();
-  const auto group = registry.group<component::Position, component::VertexBuffer, component::Texture>();
-  for (const auto [entity, position, vertexBuffer, texture] : group.each())
+  const auto group =
+    registry.group<component::Position, component::VertexBuffer, component::Texture, component::UVTransform>();
+  for (const auto [entity, position, vertexBuffer, texture, uvTransform] : group.each())
   {
     if (!registry.all_of<component::Visible>(entity))
       continue;
@@ -69,6 +71,7 @@ void renderTiles(
       .viewProjection = viewProjMat,
       .modelPosition = glm::vec4{position.value - camera.position, 1.0f},
       .modelTransform = glm::mat4{1.0f},
+      .uvTransform = glm::vec4{uvTransform.scale, uvTransform.offset},
     };
     SDL_PushGPUVertexUniformData(context.commandBuffer, 0, &uniforms, sizeof(uniforms));
     SDL_DrawGPUIndexedPrimitives(context.renderPass, TILE_NUM_INDICES, 1, 0, 0, 0);
@@ -103,6 +106,7 @@ void renderDebug(
       .viewProjection = viewProjMat,
       .modelPosition = glm::vec4{boundingSphere.value.position - camera.position, 1.0f},
       .modelTransform = modelTransform,
+      .uvTransform = glm::vec4{1.0f, 1.0f, 0.0f, 0.0f},
     };
     SDL_PushGPUVertexUniformData(context.commandBuffer, 0, &uniforms, sizeof(uniforms));
     SDL_DrawGPUIndexedPrimitives(context.renderPass, debugSphereIndexCount, 1, 0, 0, 0);

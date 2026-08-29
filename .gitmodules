@@ -10,6 +10,3 @@
 [submodule "external/entt"]
 	path = external/entt
 	url = https://github.com/skypjack/entt.git
-[submodule "external/concurrentqueue"]
-	path = external/concurrentqueue
-	url = https://github.com/cameron314/concurrentqueue
