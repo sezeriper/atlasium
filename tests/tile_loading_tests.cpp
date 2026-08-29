@@ -364,14 +364,16 @@ void testDecodePool()
   const std::filesystem::path fixtureRoot = ATLASIUM_TEST_TILE_ROOT;
 
   {
-    TileDecodePool pool(fixtureRoot, 1);
+    TileDecodePool pool;
+    pool.init(fixtureRoot, 1);
     expect(!pool.trySubmit({node(1, 0, 0), 1}), "decode pool rejects pre-start request");
   }
 
   {
     TileDecodePoolLimits limits;
     limits.maxQueuedRequests = 1;
-    TileDecodePool pool(fixtureRoot, 1, limits);
+    TileDecodePool pool;
+    pool.init(fixtureRoot, 1, limits);
     pool.start();
     bool rejected = false;
     for (std::uint32_t i = 0; i < 8192; ++i)
@@ -381,7 +383,8 @@ void testDecodePool()
   }
 
   {
-    TileDecodePool pool(fixtureRoot, 1);
+    TileDecodePool pool;
+    pool.init(fixtureRoot, 1);
     pool.start();
     expect(pool.trySubmit({node(1, 0, 0), 42}), "decode pool accepts source fixture");
     const auto result = popEventually(pool);
@@ -408,7 +411,8 @@ void testDecodePool()
     }
     expect(writeOneByOneJpeg(invalidSize), "creates a valid one-by-one JPEG fixture");
 
-    TileDecodePool pool(root.path, 1);
+    TileDecodePool pool;
+    pool.init(root.path, 1);
     pool.start();
     for (std::uint64_t generation = 1; generation <= 4; ++generation)
       expect(
@@ -432,7 +436,8 @@ void testDecodePool()
   {
     TileDecodePoolLimits limits{
       .maxQueuedRequests = 2, .maxQueuedResults = 1, .maxDecodedResultBytes = TILE_RGBA_BYTES};
-    TileDecodePool pool(fixtureRoot, 1, limits);
+    TileDecodePool pool;
+    pool.init(fixtureRoot, 1, limits);
     pool.start();
     expect(
       pool.trySubmit({node(1, 0, 0), 1}) && pool.trySubmit({node(1, 0, 1), 2}),
@@ -447,7 +452,8 @@ void testDecodePool()
   }
 
   {
-    TileDecodePool pool(fixtureRoot, 1);
+    TileDecodePool pool;
+    pool.init(fixtureRoot, 1);
     pool.start();
     const auto started = std::chrono::steady_clock::now();
     pool.stop();
@@ -457,7 +463,8 @@ void testDecodePool()
   {
     TileDecodePoolLimits limits{
       .maxQueuedRequests = 2, .maxQueuedResults = 1, .maxDecodedResultBytes = TILE_RGBA_BYTES};
-    TileDecodePool pool(fixtureRoot, 1, limits);
+    TileDecodePool pool;
+    pool.init(fixtureRoot, 1, limits);
     pool.start();
     expect(
       pool.trySubmit({node(1, 0, 0), 1}) && pool.trySubmit({node(1, 0, 1), 2}),

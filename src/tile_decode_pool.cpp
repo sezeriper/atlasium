@@ -98,9 +98,11 @@ TileLoadResult decodeTile(tjhandle decompressor, const std::filesystem::path& ro
 
 } // namespace
 
-TileDecodePool::TileDecodePool(std::filesystem::path tileRoot, std::size_t workerCount, TileDecodePoolLimits limits)
-    : tileRoot_(std::move(tileRoot)), workerCount_(std::max<std::size_t>(1, workerCount)), limits_(limits)
+void TileDecodePool::init(std::filesystem::path tileRoot, std::size_t workerCount, TileDecodePoolLimits limits)
 {
+  tileRoot_ = std::move(tileRoot);
+  workerCount_ = std::max<std::size_t>(1, workerCount);
+  limits_ = limits;
   limits_.maxQueuedRequests = std::max<std::size_t>(1, limits_.maxQueuedRequests);
   limits_.maxQueuedResults = std::max<std::size_t>(1, limits_.maxQueuedResults);
   limits_.maxDecodedResultBytes = std::max<std::size_t>(TILE_RGBA_BYTES, limits_.maxDecodedResultBytes);

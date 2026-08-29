@@ -51,7 +51,7 @@ private:
   TimePoint retryAt(TimePoint now) const;
 
   gpu::Allocator* allocator_ = nullptr;
-  std::optional<TileDecodePool> decodePool_;
+  TileDecodePool decodePool_;
   TileAssetStore assets_;
   std::optional<TileLoadResult> deferredResult_;
 

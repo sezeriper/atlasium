@@ -19,7 +19,8 @@ namespace atl
 class TileDecodePool
 {
 public:
-  TileDecodePool(std::filesystem::path tileRoot, std::size_t workerCount, TileDecodePoolLimits limits = {});
+  TileDecodePool() = default;
+  void init(std::filesystem::path tileRoot, std::size_t workerCount, TileDecodePoolLimits limits = {});
   TileDecodePool(const TileDecodePool&) = delete;
   TileDecodePool& operator=(const TileDecodePool&) = delete;
   ~TileDecodePool();
@@ -44,7 +45,7 @@ private:
   void workerLoop(std::stop_token stopToken);
 
   std::filesystem::path tileRoot_;
-  std::size_t workerCount_;
+  std::size_t workerCount_ = 0;
   TileDecodePoolLimits limits_;
 
   std::vector<std::jthread> workers_;
