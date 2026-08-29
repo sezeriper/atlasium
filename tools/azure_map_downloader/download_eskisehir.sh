@@ -4,4 +4,5 @@ python azure_map_downloader.py \
   --max-lat 39.81863 --max-lon 30.614928 \
   --min-zoom 1 --max-zoom 19 \
   --output "./outputs/eskisehir" \
-  --threads 16
+  --threads 16 \
+  --force

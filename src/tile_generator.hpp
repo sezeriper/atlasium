@@ -39,7 +39,7 @@ static std::vector<NodeCoords> getIntersectingTileCoords(const TilesetDescriptio
 
 static std::filesystem::path getTilePath(const std::filesystem::path& root, const NodeCoords& coords)
 {
-  return root / std::to_string(coords.level) / std::to_string(coords.x) / (std::to_string(coords.y) + ".png");
+  return root / std::to_string(coords.level) / std::to_string(coords.x) / (std::to_string(coords.y) + ".jpeg");
 }
 
 /**
@@ -96,8 +96,9 @@ static void generateTileVertices(
       const glm::dvec3 localPosDouble = posDouble - tileCenter;
       const glm::vec3 position = glm::vec3(localPosDouble);
 
-      const glm::vec3 normal = glm::normalize(glm::dvec3(
-        posDouble.x / SEMI_MAJOR_SQUARED, posDouble.y / SEMI_MAJOR_SQUARED, posDouble.z / SEMI_MINOR_SQUARED));
+      const glm::vec3 normal = glm::normalize(
+        glm::dvec3(
+          posDouble.x / SEMI_MAJOR_SQUARED, posDouble.y / SEMI_MAJOR_SQUARED, posDouble.z / SEMI_MINOR_SQUARED));
 
       const float finalU = u * uvScale + uvOffsetX;
       const float finalV = v * uvScale + uvOffsetY;
