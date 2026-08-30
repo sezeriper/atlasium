@@ -86,6 +86,7 @@ void TileStreamer::submit(std::span<const TileRequest> requests, std::uint64_t f
 {
   assert(allocator_ != nullptr);
   static_cast<void>(frame);
+
   for (const TileRequest& request : requests)
   {
     const std::optional<std::uint64_t> generation = assets_.beginRequest(request.coords, now);
