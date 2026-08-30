@@ -77,7 +77,7 @@ void Overlay::cleanup()
 void Overlay::loadAttribution(std::string_view text)
 {
   std::string rml = "<rml><head><style>\n"
-                    "body { margin: 0; padding: 0; }\n"
+                    "body { margin: 0; padding: 0; width: 100vw; height: 100vh; position: relative; }\n"
                     "#attribution {\n"
                     "  position: absolute; left: 8dp; bottom: 8dp;\n"
                     "  padding: 2dp 6dp;\n"
