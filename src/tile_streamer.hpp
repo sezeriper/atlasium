@@ -2,11 +2,11 @@
 
 #include "tile_asset_store.hpp"
 #include "tile_decode_pool.hpp"
+#include "tile_fetch_pool.hpp"
 #include "tile_streaming_types.hpp"
 
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <optional>
 #include <span>
 
@@ -25,6 +25,11 @@ struct TileStreamerStats
   std::size_t resident = 0;
   std::size_t textureBytes = 0;
   std::size_t decodedQueueBytes = 0;
+  std::uint64_t networkRequests = 0;
+  std::uint64_t networkBytes = 0;
+  std::uint64_t cacheWrites = 0;
+  std::uint64_t cacheHits = 0;
+  std::uint64_t notFound = 0;
 };
 
 class TileStreamer
@@ -33,8 +38,9 @@ public:
   static constexpr std::size_t MAX_RESIDENT_TEXTURE_BYTES = 256 * 1024 * 1024;
   static constexpr std::size_t MAX_UPLOAD_BYTES_PER_FRAME = 8 * TILE_RGBA_BYTES;
   static constexpr std::size_t MAX_RESULTS_PER_FRAME = 64;
+  static constexpr std::size_t MAX_FETCH_RESULTS_PER_FRAME = 128;
 
-  void init(gpu::Allocator* allocator, std::filesystem::path tileRoot, std::size_t workerCount);
+  void init(gpu::Allocator* allocator, std::size_t workerCount, TileFetchConfig fetchConfig);
   void start();
   void stop();
 
@@ -49,9 +55,11 @@ private:
   bool processResult(TileLoadResult&& result, std::uint64_t frame, TimePoint now);
   void releaseTexture(gpu::TextureHandle texture);
   TimePoint retryAt(TimePoint now) const;
+  TimePoint retryAtFor(TileFetchError error, TimePoint now) const;
 
   gpu::Allocator* allocator_ = nullptr;
   TileDecodePool decodePool_;
+  TileFetchPool fetchPool_;
   TileAssetStore assets_;
   std::optional<TileLoadResult> deferredResult_;
 

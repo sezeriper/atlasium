@@ -6,7 +6,6 @@
 #include <condition_variable>
 #include <cstddef>
 #include <deque>
-#include <filesystem>
 #include <mutex>
 #include <optional>
 #include <stop_token>
@@ -20,7 +19,7 @@ class TileDecodePool
 {
 public:
   TileDecodePool() = default;
-  void init(std::filesystem::path tileRoot, std::size_t workerCount, TileDecodePoolLimits limits = {});
+  void init(std::size_t workerCount, TileDecodePoolLimits limits = {});
   TileDecodePool(const TileDecodePool&) = delete;
   TileDecodePool& operator=(const TileDecodePool&) = delete;
   ~TileDecodePool();
@@ -44,7 +43,6 @@ public:
 private:
   void workerLoop(std::stop_token stopToken);
 
-  std::filesystem::path tileRoot_;
   std::size_t workerCount_ = 0;
   TileDecodePoolLimits limits_;
 

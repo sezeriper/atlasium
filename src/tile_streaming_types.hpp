@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <vector>
 
 namespace atl
@@ -51,6 +52,7 @@ struct TileLoadRequest
 {
   NodeCoords coords;
   std::uint64_t generation;
+  std::filesystem::path path; // resolved local cache file; always set by the fetch stage
 };
 
 enum class TileLoadError : std::uint8_t

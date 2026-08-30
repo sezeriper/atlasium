@@ -3,6 +3,7 @@
 #include <turbojpeg.h>
 
 #include <algorithm>
+#include <cassert>
 #include <fstream>
 #include <utility>
 
@@ -12,17 +13,13 @@ namespace atl
 namespace
 {
 
-std::filesystem::path tilePath(const std::filesystem::path& root, const NodeCoords& coords)
-{
-  return root / std::to_string(coords.level) / std::to_string(coords.x) / (std::to_string(coords.y) + ".jpeg");
-}
-
-TileLoadResult decodeTile(tjhandle decompressor, const std::filesystem::path& root, TileLoadRequest request)
+TileLoadResult decodeTile(tjhandle decompressor, TileLoadRequest request)
 {
   TileLoadResult result{
     .coords = request.coords, .generation = request.generation, .error = TileLoadError::None, .rgba = {}};
 
-  std::ifstream file(tilePath(root, request.coords), std::ios::binary | std::ios::ate | std::ios::in);
+  assert(!request.path.empty());
+  std::ifstream file(request.path, std::ios::binary | std::ios::ate | std::ios::in);
   if (!file.is_open())
   {
     result.error = TileLoadError::FileOpen;
@@ -98,9 +95,8 @@ TileLoadResult decodeTile(tjhandle decompressor, const std::filesystem::path& ro
 
 } // namespace
 
-void TileDecodePool::init(std::filesystem::path tileRoot, std::size_t workerCount, TileDecodePoolLimits limits)
+void TileDecodePool::init(std::size_t workerCount, TileDecodePoolLimits limits)
 {
-  tileRoot_ = std::move(tileRoot);
   workerCount_ = std::max<std::size_t>(1, workerCount);
   limits_ = limits;
   limits_.maxQueuedRequests = std::max<std::size_t>(1, limits_.maxQueuedRequests);
@@ -245,7 +241,7 @@ void TileDecodePool::workerLoop(std::stop_token stopToken)
       requests_.pop_front();
     }
 
-    TileLoadResult result = decodeTile(decompressor, tileRoot_, request);
+    TileLoadResult result = decodeTile(decompressor, request);
     const bool successful = result.ok();
     if (successful)
     {

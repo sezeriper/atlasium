@@ -4,6 +4,7 @@
 #include "gpu/allocator.hpp"
 #include "obj_loader.hpp"
 #include "tile_generator.hpp"
+#include "ui_overlay.hpp"
 #include "utils.hpp"
 #include <SDL3_shadercross/SDL_shadercross.h>
 #include <glm/gtc/matrix_transform.hpp>
@@ -234,7 +235,7 @@ void Renderer::cleanup(SDL_Window* window)
   SDL_ShaderCross_Quit();
 }
 
-SDL_AppResult Renderer::draw(entt::registry& registry, const FPSCamera& camera, const Window& window) const
+SDL_AppResult Renderer::draw(entt::registry& registry, const FPSCamera& camera, const Window& window, ui::Overlay& overlay) const
 {
   gpu::RenderContext context;
   context.pipeline = mainPipeline.get();
@@ -265,7 +266,9 @@ SDL_AppResult Renderer::draw(entt::registry& registry, const FPSCamera& camera, 
   //   debugSphereIndexBuffer,
   //   debugSphereIndexCount);
 
-  gpu::endRenderPass(context);
+  SDL_EndGPURenderPass(context.renderPass);
+  overlay.render(context.commandBuffer, context.swapchainTexture);
+  SDL_SubmitGPUCommandBuffer(context.commandBuffer);
 
   return SDL_APP_CONTINUE;
 }

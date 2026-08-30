@@ -1,6 +1,7 @@
 #include "tile_streamer.hpp"
 
 #include "time.hpp"
+#include "utils.hpp"
 
 #include <cassert>
 #include <cstring>
@@ -13,26 +14,36 @@ namespace
 {
 
 constexpr double FAILURE_COOLDOWN_SECONDS = 3.0;
+constexpr double NOT_FOUND_COOLDOWN_SECONDS = 60.0;
+constexpr double AUTH_COOLDOWN_SECONDS = 3600.0;
+constexpr double RATE_LIMIT_COOLDOWN_SECONDS = 30.0;
 
 } // namespace
 
-void TileStreamer::init(gpu::Allocator* allocator, std::filesystem::path tileRoot, std::size_t workerCount)
+void TileStreamer::init(gpu::Allocator* allocator, std::size_t workerCount, TileFetchConfig fetchConfig)
 {
   assert(allocator != nullptr);
   assert(allocator_ == nullptr);
   allocator_ = allocator;
-  decodePool_.init(std::move(tileRoot), workerCount);
+  if (fetchConfig.cacheRoot.empty())
+  {
+    fetchConfig.cacheRoot = contentRoot() / "tiles" / "mapbox_cache";
+  }
+  decodePool_.init(workerCount);
+  fetchPool_.init(std::move(fetchConfig));
 }
 
 void TileStreamer::start()
 {
   assert(allocator_ != nullptr);
   decodePool_.start();
+  fetchPool_.start();
 }
 
 void TileStreamer::stop()
 {
   assert(allocator_ != nullptr);
+  fetchPool_.stop();
   decodePool_.stop();
   deferredResult_.reset();
   assets_.clear([this](gpu::TextureHandle texture) { releaseTexture(texture); });
@@ -41,6 +52,34 @@ void TileStreamer::stop()
 void TileStreamer::drainResults(std::uint64_t frame, TimePoint now)
 {
   assert(allocator_ != nullptr);
+
+  // Fetch stage: pull fetch results, forward them to the decode pool.
+  for (std::size_t i = 0; i < MAX_FETCH_RESULTS_PER_FRAME; ++i)
+  {
+    auto fetched = fetchPool_.tryPopResult();
+    if (!fetched.has_value())
+    {
+      break;
+    }
+    if (!assets_.acceptsResult(fetched->coords, fetched->generation))
+    {
+      ++staleResults_;
+      continue;
+    }
+    if (!fetched->ok())
+    {
+      ++failures_;
+      assets_.markFailed(fetched->coords, fetched->generation, retryAtFor(fetched->error, now));
+      continue;
+    }
+    if (!decodePool_.trySubmit(
+          {.coords = fetched->coords, .generation = fetched->generation, .path = std::move(fetched->path)}))
+    {
+      assets_.cancelRequest(fetched->coords, fetched->generation);
+      ++queueDrops_;
+    }
+  }
+
   std::size_t uploadBytes = 0;
   if (deferredResult_.has_value())
   {
@@ -95,7 +134,7 @@ void TileStreamer::submit(std::span<const TileRequest> requests, std::uint64_t f
       continue;
     }
 
-    if (!decodePool_.trySubmit({.coords = request.coords, .generation = *generation}))
+    if (!fetchPool_.trySubmit({.coords = request.coords, .generation = *generation}))
     {
       assets_.cancelRequest(request.coords, *generation);
       ++queueDrops_;
@@ -108,6 +147,7 @@ void TileStreamer::submit(std::span<const TileRequest> requests, std::uint64_t f
 TileStreamerStats TileStreamer::stats() const
 {
   assert(allocator_ != nullptr);
+  const TileFetchPoolStats fetch = fetchPool_.stats();
   return {
     .submitted = submitted_,
     .loaded = loaded_,
@@ -119,6 +159,11 @@ TileStreamerStats TileStreamer::stats() const
     .resident = assets_.residentCount(),
     .textureBytes = assets_.residentBytes(),
     .decodedQueueBytes = decodePool_.queuedResultBytes(),
+    .networkRequests = fetch.networkRequests,
+    .networkBytes = fetch.networkBytes,
+    .cacheWrites = fetch.cacheWrites,
+    .cacheHits = fetch.cacheHits,
+    .notFound = fetch.notFound,
   };
 }
 
@@ -181,7 +226,26 @@ void TileStreamer::releaseTexture(gpu::TextureHandle texture)
 
 TimePoint TileStreamer::retryAt(TimePoint now) const
 {
-  return now + static_cast<TimePoint>(frequency * FAILURE_COOLDOWN_SECONDS);
+  return retryAtFor(TileFetchError::Network, now);
+}
+
+TimePoint TileStreamer::retryAtFor(TileFetchError error, TimePoint now) const
+{
+  const double cooldown = [error]
+  {
+    switch (error)
+    {
+      case TileFetchError::NotFound:
+        return NOT_FOUND_COOLDOWN_SECONDS;
+      case TileFetchError::Auth:
+        return AUTH_COOLDOWN_SECONDS;
+      case TileFetchError::RateLimited:
+        return RATE_LIMIT_COOLDOWN_SECONDS;
+      default:
+        return FAILURE_COOLDOWN_SECONDS;
+    }
+  }();
+  return now + static_cast<TimePoint>(frequency * cooldown);
 }
 
 } // namespace atl

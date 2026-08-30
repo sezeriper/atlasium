@@ -4,7 +4,7 @@
 #include "gpu/allocator.hpp"
 #include "gpu/renderer.hpp"
 #include "tile_manager.hpp"
-#include "time.hpp"
+#include "ui_overlay.hpp"
 #include "window.hpp"
 
 #include <entt/entt.hpp>
@@ -27,6 +27,7 @@ private:
   Window window;
   Renderer renderer;
   gpu::Allocator allocator;
+  ui::Overlay overlay;
 
   FPSCamera camera;
   entt::registry registry;

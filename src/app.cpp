@@ -1,5 +1,8 @@
 #include "app.hpp"
+#include "mapbox_tiles.hpp"
 #include "math.hpp"
+
+#include <cstdlib>
 
 #include <cmath>
 
@@ -32,13 +35,53 @@ SDL_AppResult App::init()
     camera.viewportHeight = static_cast<float>(pixelHeight);
     camera.speed = 3000.0;
 
-    tileManager.init(&registry, &allocator);
+    TileFetchConfig fetchConfig;
+    const char* token = SDL_getenv("MAPBOX_ACCESS_TOKEN");
+    if (token != NULL)
+    {
+      fetchConfig.accessToken = token;
+    }
+    const char* maxZoomEnv = SDL_getenv("ATLASIUM_MAPBOX_MAX_ZOOM");
+    if (maxZoomEnv != NULL)
+    {
+      char* end = nullptr;
+      const unsigned long parsed = std::strtoul(maxZoomEnv, &end, 10);
+      if (end != maxZoomEnv && *end == '\0' && parsed >= 1 && parsed <= 19)
+      {
+        fetchConfig.maxNetworkZoom = static_cast<std::uint32_t>(parsed);
+      }
+      else
+      {
+        SDL_Log("ATLASIUM_MAPBOX_MAX_ZOOM=%s ignored; keeping default %u", maxZoomEnv, MAPBOX_DEFAULT_MAX_ZOOM);
+      }
+    }
+    const bool networkEnabled = !fetchConfig.accessToken.empty() || !fetchConfig.urlTemplate.empty();
+    if (!networkEnabled)
+    {
+      SDL_Log("MAPBOX_ACCESS_TOKEN not set; network tile fetching disabled (offline mode)");
+    }
+    else
+    {
+      SDL_Log(
+        "Streaming Mapbox imagery: tileset=%s maxZoom=%u", fetchConfig.tilesetId.c_str(), fetchConfig.maxNetworkZoom);
+    }
+
+    tileManager.init(&registry, &allocator, std::move(fetchConfig));
 
     if (renderer.initDebugSphere(allocator) != SDL_APP_CONTINUE)
     {
       SDL_Log("Failed to initialize debug sphere; debug rendering disabled");
     }
     renderer.initTileIndexBuffer(allocator);
+    if (overlay.init(renderer.getDevice().getPtr(), window.getPtr(), &allocator) != SDL_APP_CONTINUE)
+    {
+      return SDL_APP_FAILURE;
+    }
+    if (networkEnabled)
+    {
+      overlay.loadAttribution(MAPBOX_ATTRIBUTION_TEXT);
+    }
+    SDL_Log("Imagery attribution: %s", MAPBOX_ATTRIBUTION_TEXT.data());
   }
 
   return SDL_APP_CONTINUE;
@@ -47,6 +90,9 @@ SDL_AppResult App::init()
 void App::cleanup()
 {
   tileManager.cleanup();
+  // Must precede allocator.cleanup() and renderer.cleanup(): RmlUi's Release
+  // callbacks touch the allocator, and geometry/texture teardown needs the device.
+  overlay.cleanup();
   registry.clear();
   allocator.cleanup();
   renderer.cleanup(window.getPtr());
@@ -72,6 +118,13 @@ SDL_AppResult App::handleEvent(SDL_Event* event)
     {
       return SDL_APP_FAILURE;
     }
+    overlay.setDimensions(width, height);
+    return SDL_APP_CONTINUE;
+  }
+
+  // Let the UI consume events over its documents; the camera must not see them.
+  if (overlay.handleEvent(*event))
+  {
     return SDL_APP_CONTINUE;
   }
 
@@ -102,9 +155,23 @@ SDL_AppResult App::update(float dt)
   const bool* keyStates = SDL_GetKeyboardState(NULL);
   camera.updateKeyboard(dt, keyStates);
 
+  // release the mouse if ESC is pressed
+  if (keyStates[SDL_SCANCODE_Q])
+  {
+    if (SDL_GetWindowRelativeMouseMode(window.getPtr()) == true)
+    {
+      SDL_SetWindowRelativeMouseMode(window.getPtr(), false);
+    }
+    else
+    {
+      SDL_SetWindowRelativeMouseMode(window.getPtr(), true);
+    }
+  }
+
   tileManager.update(camera, now());
+  overlay.update();
 
   return SDL_APP_CONTINUE;
 }
 
-SDL_AppResult App::draw() { return renderer.draw(registry, camera, window); }
+SDL_AppResult App::draw() { return renderer.draw(registry, camera, window, overlay); }

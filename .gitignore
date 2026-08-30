@@ -1,5 +1,6 @@
 .cache
 build
+build-tsan
 perf.data*
 imgui.ini
 .vscode

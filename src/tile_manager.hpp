@@ -9,7 +9,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 
 namespace atl
 {
@@ -26,7 +25,7 @@ class TileManager
 public:
   static constexpr std::size_t CAPACITY = 8192;
 
-  void init(entt::registry* registry, gpu::Allocator* allocator, std::filesystem::path tileRoot = {});
+  void init(entt::registry* registry, gpu::Allocator* allocator, TileFetchConfig fetchConfig = {});
   void cleanup();
   void update(const Camera& camera, TimePoint now);
   TileStreamerStats stats() const { return streamer_.stats(); }

@@ -42,6 +42,17 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
   set(ENTT_NO_EXCEPTION ON)
 endif()
 add_subdirectory(external/entt)
+set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE) # freetype then uses its bundled zlib — hermetic
+set(FT_DISABLE_BZIP2 ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_PNG ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_BROTLI ON CACHE BOOL "" FORCE)
+add_subdirectory(external/freetype EXCLUDE_FROM_ALL)
+# FreeType 2.13.3 exports Freetype::Freetype only for installed packages;
+# RmlUi's dependency check accepts an in-tree ALIAS target.
+add_library(Freetype::Freetype ALIAS freetype)
+
+add_subdirectory(external/RmlUi EXCLUDE_FROM_ALL)
 
 if(MSVC)
   set(TURBOJPEG_LIB_NAME "turbojpeg-static.lib")
@@ -71,9 +82,16 @@ add_library(TurboJpeg::TurboJpeg STATIC IMPORTED)
 set_target_properties(TurboJpeg::TurboJpeg PROPERTIES IMPORTED_LOCATION "${TURBOJPEG_LIB_PATH}")
 add_dependencies(TurboJpeg::TurboJpeg libjpeg-turbo_ext)
 
+find_package(CURL REQUIRED)
+# FindCURL on macOS feeds the SDK's /usr/include to the compiler as an explicit
+# -isystem, which lands ahead of libc++ and breaks <cstring>/<cmath> includes.
+# The SDK is already an implicit search path, so drop the redundant entry.
+set_property(TARGET CURL::libcurl PROPERTY INTERFACE_INCLUDE_DIRECTORIES "")
+
 add_library(atlasium_tile_streaming STATIC
   src/tile_asset_store.cpp
   src/tile_decode_pool.cpp
+  src/tile_fetch_pool.cpp
   src/tile_lod_selector.cpp
   src/tile_streamer.cpp
   src/tile_manager.cpp
@@ -88,23 +106,30 @@ target_link_libraries(atlasium_tile_streaming PUBLIC
   SDL3::SDL3-static
   EnTT
   TurboJpeg::TurboJpeg
+  CURL::libcurl
 )
 
 add_executable(atlasium
   src/main.cpp
   src/app.cpp
   src/gpu/renderer.cpp
+  src/ui_overlay.cpp
+  src/ui_render_interface.cpp
+  external/RmlUi/Backends/RmlUi_Platform_SDL.cpp
 )
 target_compile_definitions(atlasium PRIVATE
+  RMLUI_SDL_VERSION_MAJOR=3
   $<$<CONFIG:Debug>:DEBUG>
   $<$<CONFIG:Release>:NDEBUG>
 )
 target_compile_options(atlasium PRIVATE
   $<$<CONFIG:Release>:-O3 -march=native -g -fno-omit-frame-pointer>
 )
+target_include_directories(atlasium PRIVATE external/RmlUi/Backends)
 target_link_libraries(atlasium PRIVATE
   atlasium_tile_streaming
   SDL3_shadercross::SDL3_shadercross
+  RmlUi::Core
 )
 
 option(ATLASIUM_TSAN "Build with ThreadSanitizer" OFF)

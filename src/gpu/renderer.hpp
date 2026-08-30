@@ -17,6 +17,11 @@ namespace gpu
 class Allocator;
 };
 
+namespace ui
+{
+class Overlay;
+}
+
 class Renderer
 {
 public:
@@ -25,7 +30,7 @@ public:
   SDL_AppResult initDebugSphere(gpu::Allocator& allocator);
   void initTileIndexBuffer(gpu::Allocator& allocator);
 
-  SDL_AppResult draw(entt::registry& registry, const FPSCamera& camera, const Window& window) const;
+  SDL_AppResult draw(entt::registry& registry, const FPSCamera& camera, const Window& window, ui::Overlay& overlay) const;
 
   gpu::Device& getDevice() { return device; }
   const gpu::Device& getDevice() const { return device; }
@@ -40,6 +45,7 @@ private:
   SDL_GPUBuffer* debugSphereIndexBuffer = nullptr;
   Uint32 debugSphereIndexCount = 0;
   SDL_GPUBuffer* tileIndexBuffer = nullptr;
+
 };
 
 } // namespace atl

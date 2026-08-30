@@ -5,7 +5,6 @@
 #include "gpu/allocator.hpp"
 #include "tile_generator.hpp"
 #include "tile_uv.hpp"
-#include "utils.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -15,16 +14,13 @@
 namespace atl
 {
 
-void TileManager::init(entt::registry* registry, gpu::Allocator* allocator, std::filesystem::path tileRoot)
+void TileManager::init(entt::registry* registry, gpu::Allocator* allocator, TileFetchConfig fetchConfig)
 {
   assert(registry != nullptr);
   assert(allocator != nullptr);
   registry_ = registry;
   allocator_ = allocator;
-  streamer_.init(
-    allocator,
-    tileRoot.empty() ? contentRoot() / "tiles" / "eskisehir" : std::move(tileRoot),
-    TileDecodePool::defaultWorkerCount());
+  streamer_.init(allocator, TileDecodePool::defaultWorkerCount(), std::move(fetchConfig));
   streamer_.start();
 
   registry_->group<component::Position, component::VertexBuffer, component::Texture, component::UVTransform>();
@@ -167,6 +163,13 @@ void TileManager::logStreamerStats(TimePoint now)
     stats.resident,
     static_cast<double>(stats.textureBytes) / MEBIBYTE,
     static_cast<double>(stats.decodedQueueBytes) / MEBIBYTE);
+  SDL_Log(
+    "Tiles network: requests=%llu bytes=%.1f MiB cacheWrites=%llu cacheHits=%llu notFound=%llu",
+    static_cast<unsigned long long>(stats.networkRequests),
+    static_cast<double>(stats.networkBytes) / MEBIBYTE,
+    static_cast<unsigned long long>(stats.cacheWrites),
+    static_cast<unsigned long long>(stats.cacheHits),
+    static_cast<unsigned long long>(stats.notFound));
 }
 
 } // namespace atl
