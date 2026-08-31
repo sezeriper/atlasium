@@ -10,7 +10,7 @@ struct VertexOutput
 {
     float4 Position : SV_Position;
     float3 Normal : TEXCOORD0;
-    float3 Color : TEXCOORD1;
+    float4 Color : TEXCOORD1;
     float2 UV : TEXCOORD2;
 };
 
@@ -20,6 +20,7 @@ cbuffer UniformBlock : register(b0, space1)
     float4   ModelPosition        : packoffset(c4);
     float4x4 ModelMatrix          : packoffset(c5);
     float4   UVTransform          : packoffset(c9);
+    float4   Color                : packoffset(c10);
 };
 VertexOutput main(VertexInput input)
 {
@@ -32,7 +33,7 @@ VertexOutput main(VertexInput input)
     float3 cameraRelativePos = ModelPosition.xyz + scaledRotatedPos;
 
     output.Position = mul(ViewProjectionMatrix, float4(cameraRelativePos, 1.0));
-    output.Color = input.Color;
+    output.Color = Color;
 
     // Cast the float4x4 down to a float3x3 inline just for the normals
     output.Normal = normalize(mul((float3x3)ModelMatrix, input.Normal));

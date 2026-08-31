@@ -94,8 +94,10 @@ void App::cleanup()
   // callbacks touch the allocator, and geometry/texture teardown needs the device.
   overlay.cleanup();
   registry.clear();
+  // allocator.cleanup() must precede renderer.cleanup(): the latter destroys the
+  // GPU device, and unmapping its transfer buffers needs a live device.
   allocator.cleanup();
-  renderer.cleanup(window.getPtr());
+  renderer.cleanup(window.getPtr(), allocator);
   window.cleanup();
 }
 
@@ -123,6 +125,11 @@ SDL_AppResult App::handleEvent(SDL_Event* event)
   }
 
   // Let the UI consume events over its documents; the camera must not see them.
+  if (event->type == SDL_EVENT_KEY_DOWN && event->key.scancode == SDL_SCANCODE_F1 && !event->key.repeat)
+  {
+    renderer.toggleDebugSpheres();
+    return SDL_APP_CONTINUE;
+  }
   if (overlay.handleEvent(*event))
   {
     return SDL_APP_CONTINUE;

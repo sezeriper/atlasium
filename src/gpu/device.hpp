@@ -14,6 +14,7 @@ struct Uniforms
   glm::vec4 modelPosition;
   glm::mat4 modelTransform;
   glm::vec4 uvTransform;
+  glm::vec4 color{1.0f};
 };
 
 class Device

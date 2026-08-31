@@ -5,7 +5,7 @@ struct PixelInput
 {
     float4 Position : SV_Position;
     float3 Normal : TEXCOORD0;
-    float3 Color : TEXCOORD1;
+    float4 Color : TEXCOORD1;
     float2 UV : TEXCOORD2;
 };
 

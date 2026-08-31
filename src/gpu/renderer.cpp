@@ -79,6 +79,23 @@ void renderTiles(
   }
 }
 
+// Deterministic pseudo-random color per sphere, derived from the entity id:
+// stable across frames for inspection, distinct between neighbors.
+glm::vec4 debugSphereColor(Uint32 seed)
+{
+  const auto sample = [seed](Uint32 salt) -> float
+  {
+    Uint32 h = seed ^ (salt * 0x9E3779B9u);
+    h ^= h >> 16;
+    h *= 0x7feb352d;
+    h ^= h >> 15;
+    h *= 0x846ca68b;
+    h ^= h >> 16;
+    return static_cast<float>(h) / 4294967295.0f;
+  };
+  return glm::vec4{0.25f + 0.75f * sample(1), 0.25f + 0.75f * sample(2), 0.25f + 0.75f * sample(3), 0.75f};
+}
+
 void renderDebug(
   const gpu::RenderContext& context,
   entt::registry& registry,
@@ -108,6 +125,7 @@ void renderDebug(
       .modelPosition = glm::vec4{boundingSphere.value.position - camera.position, 1.0f},
       .modelTransform = modelTransform,
       .uvTransform = glm::vec4{1.0f, 1.0f, 0.0f, 0.0f},
+      .color = debugSphereColor(static_cast<Uint32>(entity)),
     };
     SDL_PushGPUVertexUniformData(context.commandBuffer, 0, &uniforms, sizeof(uniforms));
     SDL_DrawGPUIndexedPrimitives(context.renderPass, debugSphereIndexCount, 1, 0, 0, 0);
@@ -217,14 +235,20 @@ void Renderer::initTileIndexBuffer(gpu::Allocator& allocator)
   generateTileIndices(indices);
 }
 
-void Renderer::cleanup(SDL_Window* window)
+void Renderer::toggleDebugSpheres()
+{
+  debugSpheresEnabled = !debugSpheresEnabled;
+  SDL_Log("Debug sphere rendering %s", debugSpheresEnabled ? "enabled" : "disabled");
+}
+
+void Renderer::cleanup(SDL_Window* window, gpu::Allocator& allocator)
 {
   if (debugSphereVertexBuffer != NULL)
-    SDL_ReleaseGPUBuffer(device.getPtr(), debugSphereVertexBuffer);
+    allocator.releaseBuffer(debugSphereVertexBuffer);
   if (debugSphereIndexBuffer != NULL)
-    SDL_ReleaseGPUBuffer(device.getPtr(), debugSphereIndexBuffer);
+    allocator.releaseBuffer(debugSphereIndexBuffer);
   if (tileIndexBuffer != NULL)
-    SDL_ReleaseGPUBuffer(device.getPtr(), tileIndexBuffer);
+    allocator.releaseBuffer(tileIndexBuffer);
 
   sampler.cleanup(device.getPtr());
   mainPipeline.cleanup(device.getPtr());
@@ -253,18 +277,14 @@ SDL_AppResult Renderer::draw(entt::registry& registry, const FPSCamera& camera, 
 
   context.renderPass = gpu::beginRenderPass(context);
 
-  context.pipeline = mainPipeline.get();
-  // renderMain(context, registry, camera);
   renderTiles(context, registry, camera, tileIndexBuffer);
 
-  // context.pipeline = debugPipeline.get();
-  // renderDebug(
-  //   context,
-  //   registry,
-  //   camera,
-  //   debugSphereVertexBuffer,
-  //   debugSphereIndexBuffer,
-  //   debugSphereIndexCount);
+  if (debugSpheresEnabled)
+  {
+    context.pipeline = debugPipeline.get();
+    renderDebug(
+      context, registry, camera, debugSphereVertexBuffer, debugSphereIndexBuffer, debugSphereIndexCount);
+  }
 
   SDL_EndGPURenderPass(context.renderPass);
   overlay.render(context.commandBuffer, context.swapchainTexture);
