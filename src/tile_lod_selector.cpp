@@ -1,6 +1,7 @@
 #include "tile_lod_selector.hpp"
 
 #include "culling.hpp"
+#include "terrarium.hpp"
 #include "tile_generator.hpp"
 #include "tile_streaming_types.hpp"
 
@@ -55,7 +56,10 @@ std::vector<NodeCoords> TileLodSelector::selectVisibleLeaves(const Camera& camer
 
       const BoundingSphere boundingSphere = generateBoundingSphereLoose(coords.level, coords.x, coords.y);
       const glm::dvec3 horizonCullingPoint = generateHorizonCullingPointLoose(boundingSphere);
-      if (isOccluded(cameraPosition, frustum, boundingSphere, horizonCullingPoint))
+      // Displaced terrain can rise up to TERRAIN_MAX_HEIGHT_METERS above the loose sphere; pad culling
+      // so peaks stay in view. SSE refinement math keeps the unpadded sphere: padding it would over-refine.
+      const BoundingSphere cullingSphere{boundingSphere.position, boundingSphere.radius + TERRAIN_MAX_HEIGHT_METERS};
+      if (isOccluded(cameraPosition, frustum, cullingSphere, horizonCullingPoint))
       {
         return false;
       }
@@ -79,7 +83,8 @@ std::vector<NodeCoords> TileLodSelector::selectVisibleLeaves(const Camera& camer
 
       const BoundingSphere boundingSphere = generateBoundingSphereLoose(coords.level, coords.x, coords.y);
       const glm::dvec3 horizonCullingPoint = generateHorizonCullingPointLoose(boundingSphere);
-      if (!isOccluded(cameraPosition, frustum, boundingSphere, horizonCullingPoint))
+      const BoundingSphere cullingSphere{boundingSphere.position, boundingSphere.radius + TERRAIN_MAX_HEIGHT_METERS};
+      if (!isOccluded(cameraPosition, frustum, cullingSphere, horizonCullingPoint))
       {
         leaves.push_back(coords);
       }

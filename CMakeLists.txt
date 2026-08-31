@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(atlasium CXX)
+project(atlasium C CXX)
 
 include(ExternalProject)
 include(CTest)
@@ -82,6 +82,26 @@ add_library(TurboJpeg::TurboJpeg STATIC IMPORTED)
 set_target_properties(TurboJpeg::TurboJpeg PROPERTIES IMPORTED_LOCATION "${TURBOJPEG_LIB_PATH}")
 add_dependencies(TurboJpeg::TurboJpeg libjpeg-turbo_ext)
 
+set(WUFFS_SNAPSHOT_DIR "${CMAKE_CURRENT_BINARY_DIR}/wuffs")
+set(WUFFS_SNAPSHOT "${WUFFS_SNAPSHOT_DIR}/wuffs-snapshot.c")
+file(
+  DOWNLOAD
+    "https://raw.githubusercontent.com/google/wuffs/v0.4.0-alpha.10/release/c/wuffs-v0.4.c"
+    "${WUFFS_SNAPSHOT}"
+  EXPECTED_HASH "SHA256=1f8039ef82911604c063f6ac2ed57254bdb17d742aebdeae06356530d4a0fde7"
+)
+add_library(atlasium_wuffs STATIC "${WUFFS_SNAPSHOT}")
+target_compile_definitions(atlasium_wuffs PRIVATE
+  WUFFS_IMPLEMENTATION
+  WUFFS_CONFIG__MODULES
+  WUFFS_CONFIG__MODULE__BASE
+  WUFFS_CONFIG__MODULE__ADLER32
+  WUFFS_CONFIG__MODULE__CRC32
+  WUFFS_CONFIG__MODULE__DEFLATE
+  WUFFS_CONFIG__MODULE__ZLIB
+  WUFFS_CONFIG__MODULE__PNG
+)
+
 find_package(CURL REQUIRED)
 # FindCURL on macOS feeds the SDK's /usr/include to the compiler as an explicit
 # -isystem, which lands ahead of libc++ and breaks <cstring>/<cmath> includes.
@@ -91,6 +111,7 @@ set_property(TARGET CURL::libcurl PROPERTY INTERFACE_INCLUDE_DIRECTORIES "")
 add_library(atlasium_tile_streaming STATIC
   src/tile_asset_store.cpp
   src/tile_decode_pool.cpp
+  src/elevation_streamer.cpp
   src/tile_fetch_pool.cpp
   src/tile_lod_selector.cpp
   src/tile_streamer.cpp
@@ -100,6 +121,7 @@ add_dependencies(atlasium_tile_streaming libjpeg-turbo_ext)
 target_include_directories(atlasium_tile_streaming
   PUBLIC "src"
   PRIVATE "${LIBJPEG_INSTALL_DIR}/include"
+  PRIVATE "${WUFFS_SNAPSHOT_DIR}"
 )
 target_link_libraries(atlasium_tile_streaming PUBLIC
   glm
@@ -108,6 +130,7 @@ target_link_libraries(atlasium_tile_streaming PUBLIC
   TurboJpeg::TurboJpeg
   CURL::libcurl
 )
+target_link_libraries(atlasium_tile_streaming PRIVATE atlasium_wuffs)
 
 add_executable(atlasium
   src/main.cpp
@@ -143,6 +166,7 @@ if(BUILD_TESTING)
   add_executable(atlasium_tile_loading_tests tests/tile_loading_tests.cpp)
   target_compile_definitions(atlasium_tile_loading_tests PRIVATE
     ATLASIUM_TEST_TILE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/content/tiles/eskisehir"
+    ATLASIUM_TEST_ELEVATION_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/content/tiles/eskisehir_terrarium"
   )
   target_include_directories(atlasium_tile_loading_tests PRIVATE "${LIBJPEG_INSTALL_DIR}/include")
   target_link_libraries(atlasium_tile_loading_tests PRIVATE atlasium_tile_streaming)

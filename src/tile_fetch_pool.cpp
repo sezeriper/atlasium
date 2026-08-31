@@ -18,9 +18,11 @@ namespace
 constexpr std::uint64_t AUTH_LOG_THROTTLE_SECONDS = 10;
 }
 
-std::filesystem::path tileFilePath(const std::filesystem::path& root, NodeCoords coords)
+std::filesystem::path tileFilePath(
+  const std::filesystem::path& root, NodeCoords coords, std::string_view extension)
 {
-  return root / std::to_string(coords.level) / std::to_string(coords.x) / (std::to_string(coords.y) + ".jpeg");
+  return root / std::to_string(coords.level) / std::to_string(coords.x) /
+         (std::to_string(coords.y) + std::string(extension));
 }
 
 struct TileFetchPool::Transfer
@@ -234,7 +236,7 @@ void TileFetchPool::drainRequestQueue()
       continue;
     }
 
-    const std::filesystem::path cachePath = tileFilePath(config_.cacheRoot, request->coords);
+    const std::filesystem::path cachePath = tileFilePath(config_.cacheRoot, request->coords, config_.fileExtension);
     std::error_code ec;
     if (std::filesystem::is_regular_file(cachePath, ec))
     {

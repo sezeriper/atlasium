@@ -1,6 +1,7 @@
 #include "app.hpp"
 #include "mapbox_tiles.hpp"
 #include "math.hpp"
+#include "terrarium.hpp"
 
 #include <cstdlib>
 
@@ -77,11 +78,12 @@ SDL_AppResult App::init()
     {
       return SDL_APP_FAILURE;
     }
-    if (networkEnabled)
-    {
-      overlay.loadAttribution(MAPBOX_ATTRIBUTION_TEXT);
-    }
+    const std::string attribution =
+      networkEnabled ? std::string(MAPBOX_ATTRIBUTION_TEXT) + " \u00B7 " + std::string(TERRARIUM_ATTRIBUTION_TEXT)
+                     : std::string(TERRARIUM_ATTRIBUTION_TEXT);
+    overlay.loadAttribution(attribution);
     SDL_Log("Imagery attribution: %s", MAPBOX_ATTRIBUTION_TEXT.data());
+    SDL_Log("Elevation attribution: %s", TERRARIUM_ATTRIBUTION_TEXT.data());
   }
 
   return SDL_APP_CONTINUE;

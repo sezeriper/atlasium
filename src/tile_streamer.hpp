@@ -1,5 +1,6 @@
 #pragma once
 
+#include "streamer_core.hpp"
 #include "tile_asset_store.hpp"
 #include "tile_decode_pool.hpp"
 #include "tile_fetch_pool.hpp"
@@ -7,7 +8,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <span>
 
 namespace atl
@@ -31,21 +31,17 @@ struct TileStreamerStats
   std::uint64_t notFound = 0;
 };
 
-class TileStreamer
+class TileStreamer : public StreamerCore<gpu::TextureHandle>
 {
 public:
   static constexpr std::size_t MAX_RESIDENT_TEXTURE_BYTES = 256 * 1024 * 1024;
   static constexpr std::size_t MAX_UPLOAD_BYTES_PER_FRAME = 8 * TILE_RGBA_BYTES;
-  static constexpr std::size_t MAX_RESULTS_PER_FRAME = 64;
-  static constexpr std::size_t MAX_FETCH_RESULTS_PER_FRAME = 128;
 
   void init(gpu::Allocator* allocator, std::size_t workerCount, TileFetchConfig fetchConfig);
   void start();
   void stop();
 
-  const TileAssetStore& assets() const { return assets_; }
-  const gpu::TextureHandle* texture(NodeCoords coords) const { return assets_.texture(coords); }
-  void touch(NodeCoords coords, std::uint64_t frame) { assets_.touch(coords, frame); }
+  const gpu::TextureHandle* texture(NodeCoords coords) const { return assets_.payload(coords); }
   void drainResults(std::uint64_t frame, TimePoint now);
   void submit(std::span<const TileRequest> requests, TimePoint now);
   TileStreamerStats stats() const;
@@ -62,19 +58,9 @@ private:
   ProcessOutcome processResult(TileLoadResult&& result, std::uint64_t frame, TimePoint now);
   void noteUploadFailure(NodeCoords coords, std::uint64_t generation, TimePoint now);
   void releaseTexture(gpu::TextureHandle texture);
-  TimePoint retryAtFor(TileFetchError error, TimePoint now) const;
 
   gpu::Allocator* allocator_ = nullptr;
-  TileDecodePool decodePool_;
-  TileFetchPool fetchPool_;
-  TileAssetStore assets_;
-  std::optional<TileLoadResult> deferredResult_;
-
-  std::uint64_t submitted_ = 0;
   std::uint64_t loaded_ = 0;
-  std::uint64_t failures_ = 0;
-  std::uint64_t queueDrops_ = 0;
-  std::uint64_t staleResults_ = 0;
   std::uint64_t uploadFailures_ = 0;
 };
 

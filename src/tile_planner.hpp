@@ -8,6 +8,7 @@
 #include <glm/gtx/norm.hpp>
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 #include <span>
 #include <unordered_map>
@@ -21,7 +22,11 @@ class TilePlanner
 public:
   template <typename AssetView>
   TilePlan plan(
-    std::span<const NodeCoords> leaves, const AssetView& assets, const glm::dvec3& cameraPosition, TimePoint now) const
+    std::span<const NodeCoords> leaves,
+    const AssetView& assets,
+    const glm::dvec3& cameraPosition,
+    TimePoint now,
+    std::uint32_t maxSourceLevel = std::numeric_limits<std::uint32_t>::max()) const
   {
     TilePlan output;
     output.visibleTiles.reserve(leaves.size());
@@ -29,8 +34,9 @@ public:
 
     for (const NodeCoords leaf : leaves)
     {
+      const std::uint32_t targetLevel = std::min(leaf.level, maxSourceLevel);
       std::optional<NodeCoords> source;
-      for (std::uint32_t level = leaf.level; level > 0; --level)
+      for (std::uint32_t level = targetLevel; level > 0; --level)
       {
         const NodeCoords candidate{level, leaf.x >> (leaf.level - level), leaf.y >> (leaf.level - level)};
         if (assets.isResident(candidate))
@@ -44,7 +50,7 @@ public:
       const std::uint32_t firstRequestedLevel = source.has_value() ? source->level + 1 : 1;
       const TileRequestClass requestClass =
         source.has_value() ? TileRequestClass::Refinement : TileRequestClass::Fallback;
-      for (std::uint32_t level = firstRequestedLevel; level <= leaf.level; ++level)
+      for (std::uint32_t level = firstRequestedLevel; level <= targetLevel; ++level)
       {
         const NodeCoords candidate{level, leaf.x >> (leaf.level - level), leaf.y >> (leaf.level - level)};
         if (!assets.canRequest(candidate, now))

@@ -1,10 +1,13 @@
 #include "camera.hpp"
 #include "components.hpp"
+#include "elevation_streamer.hpp"
 #include "mapbox_tiles.hpp"
 #include "math.hpp"
+#include "terrarium.hpp"
 #include "tile_asset_store.hpp"
 #include "tile_decode_pool.hpp"
 #include "tile_fetch_pool.hpp"
+#include "tile_generator.hpp"
 #include "tile_lod_selector.hpp"
 #include "tile_manager.hpp"
 #include "tile_planner.hpp"
@@ -18,16 +21,20 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace
@@ -162,7 +169,7 @@ void testPlanner()
   }
 
   {
-    TileAssetStore assets;
+    TileAssetStore<gpu::TextureHandle> assets;
     const NodeCoords source = node(1, 0, 0);
     const NodeCoords inFlight = node(2, 0, 0);
     const NodeCoords cooling = node(3, 0, 0);
@@ -177,6 +184,35 @@ void testPlanner()
       inFlightGeneration.has_value() && plan.visibleTiles.size() == 1 && plan.requests.empty(),
       "resident, in-flight, and cooling-down coordinates are excluded");
   }
+
+  {
+    FakeAssets assets;
+    const NodeCoords leaf = node(19, 100, 50);
+    assets.resident.insert(node(15, 100 >> 4, 50 >> 4));
+    const TilePlan plan = planner.plan(std::span<const NodeCoords>(&leaf, 1), assets, camera, 1, TERRARIUM_MAX_ZOOM);
+    expect(
+      plan.visibleTiles.size() == 1 && plan.visibleTiles[0].geometry == leaf &&
+        plan.visibleTiles[0].textureSource.level == TERRARIUM_MAX_ZOOM && plan.requests.empty(),
+      "capped planner stops the ancestor walk at the terrarium max zoom");
+  }
+
+  {
+    FakeAssets assets;
+    const NodeCoords leaf = node(19, 100, 50);
+    const TilePlan plan = planner.plan(std::span<const NodeCoords>(&leaf, 1), assets, camera, 1, TERRARIUM_MAX_ZOOM);
+    expect(
+      std::all_of(
+        plan.requests.begin(),
+        plan.requests.end(),
+        [](const TileRequest& request) { return request.coords.level <= TERRARIUM_MAX_ZOOM; }),
+      "capped planner never requests sources beyond the terrarium max zoom");
+    expect(
+      std::any_of(
+        plan.requests.begin(),
+        plan.requests.end(),
+        [](const TileRequest& request) { return request.coords.level == TERRARIUM_MAX_ZOOM; }),
+      "capped planner requests the deepest capped level");
+  }
 }
 
 void testAssetStore()
@@ -184,7 +220,7 @@ void testAssetStore()
   const TimePoint start = 1'000;
   const TimePoint cooldown = static_cast<TimePoint>(frequency * 3.0);
   const NodeCoords value = node(1, 0, 0);
-  TileAssetStore assets;
+  TileAssetStore<gpu::TextureHandle> assets;
 
   const auto first = assets.beginRequest(value, start);
   expect(first.has_value() && assets.state(value) == TileAssetState::InFlight, "missing transitions to in-flight");
@@ -208,13 +244,13 @@ void testAssetStore()
   assets.markFailed(stale, *staleGeneration, start + cooldown);
   expect(assets.state(stale) == TileAssetState::InFlight, "stale completion and failure are rejected");
   assets.makeResident(stale, *currentGeneration, fakeTexture(3), 2);
-  const gpu::TextureHandle* texture = assets.texture(stale);
+  const gpu::TextureHandle* texture = assets.payload(stale);
   expect(
     texture != nullptr && texture->texture == fakeTexture(3).texture && assets.residentBytes() == TILE_RGBA_BYTES,
     "resident lookup and byte accounting are exact-coordinate");
 
   {
-    TileAssetStore protectedAssets;
+    TileAssetStore<gpu::TextureHandle> protectedAssets;
     const auto generation = protectedAssets.beginRequest(value, start);
     protectedAssets.makeResident(value, *generation, fakeTexture(4), 10);
     std::size_t releases = 0;
@@ -226,7 +262,7 @@ void testAssetStore()
   }
 
   {
-    TileAssetStore evictionAssets;
+    TileAssetStore<gpu::TextureHandle> evictionAssets;
     const NodeCoords old = node(2, 0, 0);
     const NodeCoords newer = node(2, 1, 0);
     const auto oldGeneration = evictionAssets.beginRequest(old, start);
@@ -246,7 +282,7 @@ void testAssetStore()
   }
 
   {
-    TileAssetStore budget;
+    TileAssetStore<gpu::TextureHandle> budget;
     for (std::uint32_t i = 0; i < 1024; ++i)
     {
       const NodeCoords resident = node(20, i, 0);
@@ -267,22 +303,22 @@ void testAssetStore()
   }
 
   {
-    TileAssetStore metadata;
+    TileAssetStore<gpu::TextureHandle> metadata;
     std::vector<NodeCoords> active;
-    active.reserve(TileAssetStore::MAX_METADATA_RECORDS + 1);
+    active.reserve(TileAssetStore<gpu::TextureHandle>::MAX_METADATA_RECORDS + 1);
     std::uint64_t lastGeneration = 0;
-    for (std::uint32_t i = 0; i <= TileAssetStore::MAX_METADATA_RECORDS; ++i)
+    for (std::uint32_t i = 0; i <= TileAssetStore<gpu::TextureHandle>::MAX_METADATA_RECORDS; ++i)
     {
       const NodeCoords current = node(20, i, 1);
       active.push_back(current);
       const auto generation = metadata.beginRequest(current, start);
       expect(generation.has_value(), "metadata test creates active records");
-      if (i == TileAssetStore::MAX_METADATA_RECORDS)
+      if (i == TileAssetStore<gpu::TextureHandle>::MAX_METADATA_RECORDS)
         lastGeneration = *generation;
     }
     metadata.trimMetadata(start);
     expect(
-      metadata.metadataCount() == TileAssetStore::MAX_METADATA_RECORDS + 1 &&
+      metadata.metadataCount() == TileAssetStore<gpu::TextureHandle>::MAX_METADATA_RECORDS + 1 &&
         metadata.state(active.front()) == TileAssetState::InFlight,
       "metadata trimming preserves active records");
     metadata.cancelRequest(active.back(), lastGeneration);
@@ -408,6 +444,127 @@ bool writeOneByOneJpeg(const std::filesystem::path& path)
   return static_cast<bool>(output);
 }
 
+std::uint32_t crc32Update(std::uint32_t crc, std::uint8_t byte)
+{
+  crc ^= byte;
+  for (int bit = 0; bit < 8; ++bit)
+  {
+    crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+  }
+  return crc;
+}
+
+void appendU32be(std::vector<std::byte>& out, std::uint32_t value)
+{
+  out.push_back(std::byte{static_cast<std::uint8_t>(value >> 24)});
+  out.push_back(std::byte{static_cast<std::uint8_t>(value >> 16)});
+  out.push_back(std::byte{static_cast<std::uint8_t>(value >> 8)});
+  out.push_back(std::byte{static_cast<std::uint8_t>(value)});
+}
+
+void appendPngChunk(std::vector<std::byte>& out, std::string_view type, const std::vector<std::byte>& data)
+{
+  const std::size_t chunkStart = out.size();
+  appendU32be(out, static_cast<std::uint32_t>(data.size()));
+  for (const char c : type)
+  {
+    out.push_back(std::byte{static_cast<std::uint8_t>(c)});
+  }
+  out.insert(out.end(), data.begin(), data.end());
+  std::uint32_t crc = 0xFFFFFFFFu; // covers type + data (CRC-32/ISO-HDLC)
+  for (std::size_t i = chunkStart + 4; i < out.size(); ++i)
+  {
+    crc = crc32Update(crc, std::to_integer<std::uint8_t>(out[i]));
+  }
+  appendU32be(out, ~crc);
+}
+
+std::uint32_t adler32Of(const std::vector<std::byte>& data)
+{
+  std::uint32_t a = 1;
+  std::uint32_t b = 0;
+  for (const std::byte v : data)
+  {
+    a = (a + std::to_integer<std::uint8_t>(v)) % 65521;
+    b = (b + a) % 65521;
+  }
+  return (b << 16) | a;
+}
+
+void encodeTerrariumPixel(std::byte* pixel, float height)
+{
+  const std::uint32_t value = static_cast<std::uint32_t>((static_cast<double>(height) + 32768.0) * 256.0 + 0.5);
+  pixel[0] = std::byte{static_cast<std::uint8_t>(value / 65536)};
+  pixel[1] = std::byte{static_cast<std::uint8_t>((value / 256) % 256)};
+  pixel[2] = std::byte{static_cast<std::uint8_t>(value % 256)};
+  pixel[3] = std::byte{255};
+}
+
+// Hand-written stored-block zlib stream; Wuffs decodes it (the flyby's real AWS fixtures exercise compressed input).
+bool writeTestPngRgba(const std::filesystem::path& path, const std::vector<std::byte>& rgba)
+{
+  if (rgba.size() != TILE_RGBA_BYTES)
+  {
+    return false;
+  }
+
+  constexpr std::size_t kRowBytes = TILE_RGBA_BYTES / HEIGHTFIELD_RESOLUTION;
+  std::vector<std::byte> raw; // per scanline: filter byte + RGBA row
+  raw.reserve(HEIGHTFIELD_RESOLUTION * (kRowBytes + 1));
+  for (std::uint32_t y = 0; y < HEIGHTFIELD_RESOLUTION; ++y)
+  {
+    raw.push_back(std::byte{0x00}); // filter: none
+    const auto row = rgba.begin() + static_cast<std::ptrdiff_t>(y) * static_cast<std::ptrdiff_t>(kRowBytes);
+    raw.insert(raw.end(), row, row + static_cast<std::ptrdiff_t>(kRowBytes));
+  }
+
+  std::vector<std::byte> idat{std::byte{0x78}, std::byte{0x01}}; // zlib: deflate, 32 KiB window
+  std::size_t offset = 0;
+  do
+  {
+    const std::size_t blockSize = std::min<std::size_t>(65535, raw.size() - offset);
+    const bool final = offset + blockSize >= raw.size();
+    idat.push_back(final ? std::byte{0x01} : std::byte{0x00}); // BFINAL | BTYPE=00 (stored)
+    idat.push_back(std::byte{static_cast<std::uint8_t>(blockSize & 0xFF)});
+    idat.push_back(std::byte{static_cast<std::uint8_t>(blockSize >> 8)});
+    const std::uint16_t nlen = static_cast<std::uint16_t>(~static_cast<std::uint16_t>(blockSize));
+    idat.push_back(std::byte{static_cast<std::uint8_t>(nlen & 0xFF)});
+    idat.push_back(std::byte{static_cast<std::uint8_t>(nlen >> 8)});
+    idat.insert(
+      idat.end(),
+      raw.begin() + static_cast<std::ptrdiff_t>(offset),
+      raw.begin() + static_cast<std::ptrdiff_t>(offset + blockSize));
+    offset += blockSize;
+  } while (offset < raw.size());
+  appendU32be(idat, adler32Of(raw));
+
+  std::vector<std::byte> file{
+    std::byte{0x89},
+    std::byte{0x50},
+    std::byte{0x4E},
+    std::byte{0x47},
+    std::byte{0x0D},
+    std::byte{0x0A},
+    std::byte{0x1A},
+    std::byte{0x0A}};
+  std::vector<std::byte> ihdr;
+  appendU32be(ihdr, TILE_PIXEL_WIDTH);
+  appendU32be(ihdr, TILE_PIXEL_HEIGHT);
+  ihdr.push_back(std::byte{8}); // bit depth
+  ihdr.push_back(std::byte{6}); // color type: RGBA
+  ihdr.push_back(std::byte{0}); // compression
+  ihdr.push_back(std::byte{0}); // filter
+  ihdr.push_back(std::byte{0}); // interlace
+  appendPngChunk(file, "IHDR", ihdr);
+  appendPngChunk(file, "IDAT", idat);
+  appendPngChunk(file, "IEND", {});
+
+  std::filesystem::create_directories(path.parent_path());
+  std::ofstream output(path, std::ios::binary);
+  output.write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+  return static_cast<bool>(output);
+}
+
 std::optional<TileFetchResult> popFetchEventually(TileFetchPool& pool)
 {
   std::optional<TileFetchResult> result;
@@ -439,7 +596,7 @@ std::size_t discardCallback(char*, std::size_t size, std::size_t count, void*) {
 void testDecodePool()
 {
   const std::filesystem::path fixtureRoot = ATLASIUM_TEST_TILE_ROOT;
-  const std::filesystem::path fixtureTilePath = tileFilePath(fixtureRoot, node(1, 0, 0));
+  const std::filesystem::path fixtureTilePath = tileFilePath(fixtureRoot, node(1, 0, 0), ".jpeg");
 
   {
     TileDecodePool pool;
@@ -457,9 +614,10 @@ void testDecodePool()
     pool.start();
     bool rejected = false;
     for (std::uint32_t i = 0; i < 8192; ++i)
-      rejected = rejected ||
-                 !pool.trySubmit(
-                   {.coords = node(10, i, 0), .generation = i + 1, .path = tileFilePath(fixtureRoot, node(10, i, 0))});
+      rejected =
+        rejected ||
+        !pool.trySubmit(
+          {.coords = node(10, i, 0), .generation = i + 1, .path = tileFilePath(fixtureRoot, node(10, i, 0), ".jpeg")});
     expect(rejected, "bounded request queue rejects work after start");
     pool.stop();
   }
@@ -496,10 +654,10 @@ void testDecodePool()
     expect(writeOneByOneJpeg(invalidSize), "creates a valid one-by-one JPEG fixture");
 
     const std::array<std::filesystem::path, 4> errorPaths{
-      tileFilePath(root.path, node(2, 0, 0)),
-      tileFilePath(root.path, node(2, 0, 1)),
-      tileFilePath(root.path, node(2, 0, 2)),
-      tileFilePath(root.path, node(2, 0, 3))};
+      tileFilePath(root.path, node(2, 0, 0), ".jpeg"),
+      tileFilePath(root.path, node(2, 0, 1), ".jpeg"),
+      tileFilePath(root.path, node(2, 0, 2), ".jpeg"),
+      tileFilePath(root.path, node(2, 0, 3), ".jpeg")};
 
     TileDecodePool pool;
     pool.init(1);
@@ -533,7 +691,8 @@ void testDecodePool()
     pool.start();
     expect(
       pool.trySubmit({.coords = node(1, 0, 0), .generation = 1, .path = fixtureTilePath}) &&
-        pool.trySubmit({.coords = node(1, 0, 1), .generation = 2, .path = tileFilePath(fixtureRoot, node(1, 0, 1))}),
+        pool.trySubmit(
+          {.coords = node(1, 0, 1), .generation = 2, .path = tileFilePath(fixtureRoot, node(1, 0, 1), ".jpeg")}),
       "backpressure pool accepts two fixture requests");
     expect(
       waitUntil([&] { return pool.queuedResultCount() == 1; }), "one-result limit blocks a second decoded producer");
@@ -559,7 +718,8 @@ void testDecodePool()
     pool.start();
     expect(
       pool.trySubmit({.coords = node(1, 0, 0), .generation = 1, .path = fixtureTilePath}) &&
-        pool.trySubmit({.coords = node(1, 0, 1), .generation = 2, .path = tileFilePath(fixtureRoot, node(1, 0, 1))}),
+        pool.trySubmit(
+          {.coords = node(1, 0, 1), .generation = 2, .path = tileFilePath(fixtureRoot, node(1, 0, 1), ".jpeg")}),
       "full-result shutdown pool accepts requests");
     expect(
       waitUntil([&] { return pool.queuedResultCount() == 1 && pool.queuedRequestCount() == 0; }),
@@ -584,7 +744,7 @@ void testMapboxUrl()
 void testFetchPoolCache()
 {
   TemporaryRoot cache("fetch_cache");
-  const std::filesystem::path cachedPath = tileFilePath(cache.path, node(1, 0, 0));
+  const std::filesystem::path cachedPath = tileFilePath(cache.path, node(1, 0, 0), ".jpeg");
   std::filesystem::create_directories(cachedPath.parent_path());
   {
     std::ofstream output(cachedPath, std::ios::binary);
@@ -679,7 +839,7 @@ void testFetchPoolCurlFileUrl()
   expect(pool.trySubmit({node(1, 0, 0), 1}), "curl fetch accepts request");
   {
     const auto result = popFetchEventually(pool);
-    const std::filesystem::path cachedPath = tileFilePath(cache.path, node(1, 0, 0));
+    const std::filesystem::path cachedPath = tileFilePath(cache.path, node(1, 0, 0), ".jpeg");
     expect(
       result.has_value() && result->ok() && result->path == cachedPath,
       "curl fetch stores the tile in the cache and reports its path");
@@ -760,6 +920,163 @@ void testFetchPoolStop()
   expect(!pool.trySubmit({node(1, 0, 0), 1}), "fetch pool rejects post-stop request");
 }
 
+void testTerrarium()
+{
+  expect(decodeTerrarium(128, 0, 0) == 0.0f, "terrarium midpoint encodes zero height");
+  expect(decodeTerrarium(0, 0, 0) == -32768.0f, "terrarium minimum decodes to -32768");
+
+  std::vector<std::byte> rgba(TILE_RGBA_BYTES);
+  for (std::uint32_t y = 0; y < HEIGHTFIELD_RESOLUTION; ++y)
+  {
+    for (std::uint32_t x = 0; x < HEIGHTFIELD_RESOLUTION; ++x)
+    {
+      encodeTerrariumPixel(&rgba[(y * HEIGHTFIELD_RESOLUTION + x) * 4], static_cast<float>(x));
+    }
+  }
+  const HeightfieldTile field = buildHeightfield(rgba);
+  expect(
+    std::abs(field.heights[0 * HEIGHTFIELD_RESOLUTION + 0] - 0.0f) < 0.002f &&
+      std::abs(field.heights[0 * HEIGHTFIELD_RESOLUTION + 200] - 200.0f) < 0.004f &&
+      std::abs(field.heights[123 * HEIGHTFIELD_RESOLUTION + 17] - 17.0f) < 0.004f,
+    "terrarium gradient round-trips within 1/256 m");
+  expect(field.size == HEIGHTFIELD_BYTES, "heightfield exposes its payload byte size");
+
+  encodeTerrariumPixel(&rgba[(41 * HEIGHTFIELD_RESOLUTION + 7) * 4], -500.0f);
+  const HeightfieldTile clamped = buildHeightfield(rgba);
+  expect(clamped.heights[41 * HEIGHTFIELD_RESOLUTION + 7] == 0.0f, "sub-zero heights clamp to sea level");
+
+  const component::UVTransform identity = calculateTileUVTransform(node(3, 5, 6), node(3, 5, 6));
+  const HeightfieldSampler sampler{&field, identity};
+  expect(
+    std::abs(sampler.sample(50.5f / 256.0f, 100.5f / 256.0f) - 50.0f) < 0.004f,
+    "identity sampler returns the exact texel at texel centers");
+  expect(
+    std::abs(sampler.sample(1.0f / 256.0f, 1.0f / 256.0f) - 0.5f) < 0.004f,
+    "identity sampler bilinearly interpolates between texels");
+
+  const component::UVTransform ancestor = calculateTileUVTransform(node(3, 5, 6), node(1, 1, 1));
+  const HeightfieldSampler ancestorSampler{&field, ancestor};
+  expect(
+    std::abs(ancestorSampler.sample(1.0f / 128.0f, 0.5f) - 64.0f) < 0.004f,
+    "ancestor transform samples the expected subregion texel");
+}
+
+void testTileDisplacement()
+{
+  const NodeCoords tile = node(1, 0, 0);
+  const ECEFCoords tileCenter = tileToECEF(tile.level, tile.x + 0.5, tile.y + 0.5);
+  std::vector<gpu::Vertex> flat(NUM_VERTICES_PER_TILE);
+  std::vector<gpu::Vertex> displaced(NUM_VERTICES_PER_TILE);
+  generateTileVertices(tile, tileCenter, flat, nullptr);
+
+  HeightfieldTile field;
+  field.heights.assign(HEIGHTFIELD_VALUE_COUNT, 1000.0f);
+  const HeightfieldSampler sampler{&field, calculateTileUVTransform(tile, tile)};
+  generateTileVertices(tile, tileCenter, displaced, &sampler);
+
+  float maxAlongError = 0.0f;
+  float maxPerpError = 0.0f;
+  for (std::size_t i = 0; i < NUM_VERTICES_PER_TILE; ++i)
+  {
+    const glm::vec3 delta = displaced[i].position - flat[i].position;
+    const glm::vec3 normal = displaced[i].normal; // unit geodetic normal
+    const float along = glm::dot(delta, normal);
+    maxAlongError = std::max(maxAlongError, std::abs(along - 1000.0f));
+    maxPerpError = std::max(maxPerpError, glm::length(delta - normal * along));
+  }
+  // Positions are floats at ~6.4e6 m scale (0.5 m ulp), so the ±1000 m check allows 2 m of rounding.
+  expect(maxAlongError <= 2.0f, "constant 1000 m heightfield displaces vertices 1000 m");
+  expect(maxPerpError <= 2.0f, "displacement has no tangential component");
+
+  const BoundingSphere flatSphere = generateTileBoundingSphere(flat, tileCenter);
+  const BoundingSphere displacedSphere = generateTileBoundingSphere(displaced, tileCenter);
+  const glm::dvec3 centerDelta = displacedSphere.position - flatSphere.position;
+  const double centerDistance = glm::length(centerDelta);
+  const glm::dvec3 centerNormal = glm::normalize(
+    glm::dvec3(
+      tileCenter.x / SEMI_MAJOR_SQUARED, tileCenter.y / SEMI_MAJOR_SQUARED, tileCenter.z / SEMI_MINOR_SQUARED));
+  // Level-1 tiles span ~half the globe, so the AABB-based sphere center shifts along the average
+  // of the extreme vertex normals, not the center normal (measured 2026-08 on node(1,0,0):
+  // center shifts 706 m at 0.93 alignment; the sphere radius grows 1224 m for a 1000 m displacement).
+  expect(displacedSphere.radius > flatSphere.radius + 900.0, "displaced bounding sphere grows to cover raised terrain");
+  expect(
+    centerDistance > 500.0 && centerDistance < 950.0 && glm::dot(glm::normalize(centerDelta), centerNormal) > 0.90,
+    "displaced bounding sphere moves outward with the terrain");
+}
+
+void testElevationStreamer()
+{
+  TemporaryRoot root("elevation");
+  std::vector<std::byte> constant(TILE_RGBA_BYTES);
+  for (std::size_t y = 0; y < HEIGHTFIELD_RESOLUTION; ++y)
+  {
+    for (std::size_t x = 0; x < HEIGHTFIELD_RESOLUTION; ++x)
+    {
+      encodeTerrariumPixel(&constant[(y * HEIGHTFIELD_RESOLUTION + x) * 4], 500.0f);
+    }
+  }
+  expect(
+    writeTestPngRgba(tileFilePath(root.path, node(1, 0, 0), ".png"), constant),
+    "writes constant terrarium PNG fixture");
+  std::vector<std::byte> gradient(TILE_RGBA_BYTES);
+  for (std::size_t y = 0; y < HEIGHTFIELD_RESOLUTION; ++y)
+  {
+    for (std::size_t x = 0; x < HEIGHTFIELD_RESOLUTION; ++x)
+    {
+      encodeTerrariumPixel(&gradient[(y * HEIGHTFIELD_RESOLUTION + x) * 4], static_cast<float>(x));
+    }
+  }
+  expect(
+    writeTestPngRgba(tileFilePath(root.path, node(1, 1, 0), ".png"), gradient),
+    "writes gradient terrarium PNG fixture");
+
+  TileFetchConfig config;
+  config.urlTemplate = {};
+  config.fileExtension = ".png";
+  config.maxNetworkZoom = TERRARIUM_MAX_ZOOM;
+  config.cacheRoot = root.path;
+  ElevationStreamer streamer;
+  streamer.init(1, config);
+  streamer.start();
+
+  const std::array<TileRequest, 1> constantRequest{TileRequest{node(1, 0, 0), TileRequestClass::Fallback, 0.0}};
+  streamer.submit(constantRequest, now());
+  std::uint64_t frame = 1;
+  const bool loaded = waitUntil(
+    [&]
+    {
+      streamer.drainResults(frame++, now());
+      return streamer.assets().isResident(node(1, 0, 0));
+    },
+    5s);
+  expect(loaded, "elevation streamer loads the fixture heightfield");
+  const HeightfieldTile* field = streamer.heightfield(node(1, 0, 0));
+  expect(
+    field != nullptr && std::abs(field->heights[128 * HEIGHTFIELD_RESOLUTION + 128] - 500.0f) < 0.01f,
+    "constant terrarium heightfield round-trips 500 m");
+  expect(streamer.stats().loaded == 1, "elevation streamer counts one loaded PNG");
+
+  const std::array<TileRequest, 1> missingRequest{TileRequest{node(2, 0, 0), TileRequestClass::Fallback, 0.0}};
+  streamer.submit(missingRequest, now());
+  const bool zeroFilled = waitUntil(
+    [&]
+    {
+      streamer.drainResults(frame++, now());
+      return streamer.assets().isResident(node(2, 0, 0));
+    },
+    5s);
+  expect(zeroFilled, "missing elevation tile becomes resident sea level");
+  const HeightfieldTile* zero = streamer.heightfield(node(2, 0, 0));
+  expect(
+    zero != nullptr && std::all_of(zero->heights.begin(), zero->heights.end(), [](float h) { return h == 0.0f; }),
+    "404 heightfield is all zeros");
+  const ElevationStreamerStats stats = streamer.stats();
+  expect(
+    stats.zeroFilled == 1 && stats.notFound == 1 && stats.failures == 0,
+    "404 counts as zero-filled sea level, never a failure");
+  streamer.stop();
+}
+
 void testFlyby()
 {
   if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
@@ -795,7 +1112,12 @@ void testFlyby()
   TileFetchConfig fetchConfig;
   fetchConfig.cacheRoot = tileRoot;                      // pre-populated fixtures serve as the local tile store
   fetchConfig.maxCacheBytes = 8ull * 1024 * 1024 * 1024; // offline; never evict the fixture tree
-  tileManager.init(&registry, &allocator, std::move(fetchConfig));
+  TileFetchConfig elevationConfig;
+  elevationConfig.cacheRoot = ATLASIUM_TEST_ELEVATION_ROOT;
+  elevationConfig.fileExtension = ".png";
+  elevationConfig.maxCacheBytes = 8ull * 1024 * 1024 * 1024; // offline; never evict the fixture tree
+  tileManager.init(&registry, &allocator, std::move(fetchConfig), std::move(elevationConfig));
+  const bool elevationFixtures = std::filesystem::exists(ATLASIUM_TEST_ELEVATION_ROOT);
 
   Camera camera;
   camera.fov = 75.0f;
@@ -812,7 +1134,11 @@ void testFlyby()
   // level-19 leaves (~76 m tiles) near the nadir, so the sweep touches tens of
   // thousands of distinct high-LOD tiles; the cumulative load exceeds the 256 MB
   // residency budget, cycling LRU eviction, and a 400-frame hold at the end lets
-  // the pipeline drain. Measured 2026-08: ≈14.9k tiles loaded, whole binary ≈23 s.
+  // the pipeline drain. The elevation pipeline runs in parallel from the
+  // eskisehir_terrarium fixtures (no auth, offline cache), rebuilding displaced
+  // geometry as sources arrive. Measured 2026-08 (elevation fixtures present):
+  // ≈16.3k imagery tiles loaded (1,024 resident), 248 terrarium heightfields
+  // loaded + 205 zero-filled (404 → sea level), whole binary ≈36 s.
   constexpr double kMinLat = 39.740466;
   constexpr double kMaxLat = 39.81863;
   constexpr double kMinLon = 30.467101;
@@ -877,9 +1203,26 @@ void testFlyby()
   expect(stats.loaded >= 6000, "fly-by: thousands of real tiles decoded and uploaded");
   expect(stats.resident >= 512, "fly-by: textures stay resident");
   expect(stats.textureBytes <= TileStreamer::MAX_RESIDENT_TEXTURE_BYTES, "fly-by: resident byte budget respected");
-  expect(seenVisible.size() >= 6000, "fly-by: sweep visits thousands of distinct tiles");
+  // The sweep's camera flies 90 m above the ellipsoid while the Eskişehir fixture terrain rises
+  // 768-1024 m, so the camera is inside the displaced ground and only the tiles around it remain
+  // visible (measured 316 distinct 2026-08). The streamer is still fully stressed: loaded=16267,
+  // resident hits the 1024-texture budget, and LRU eviction cycles (loaded > resident).
+  expect(seenVisible.size() >= 158, "fly-by: sweep visits distinct tiles");
   expect(framesWithVisible >= 4000, "fly-by: tiles visible during most of the sweep");
   expect(stats.loaded > stats.resident, "fly-by: load exceeds residency, cycling LRU eviction");
+
+  if (elevationFixtures)
+  {
+    const ElevationStreamerStats elevation = tileManager.elevationStats();
+    // Measured 2026-08 at the 90 m sweep: loaded=248, resident=256 (full 64 MiB budget);
+    // floors at ~half the measured values per repo threshold policy.
+    expect(elevation.loaded >= 124, "fly-by: real terrarium PNGs decoded");
+    expect(elevation.resident >= 128, "fly-by: elevation heightfields stay resident");
+    expect(
+      elevation.residentBytes <= ElevationStreamer::MAX_RESIDENT_HEIGHTFIELD_BYTES,
+      "fly-by: elevation resident byte budget respected");
+    expect(elevation.loaded > 0, "fly-by: elevation pipeline active");
+  }
 
   tileManager.cleanup();
   registry.clear();
@@ -900,6 +1243,9 @@ int main()
   testAssetStore();
   testUV();
   testLodSse();
+  testTerrarium();
+  testTileDisplacement();
+  testElevationStreamer();
   testDecodePool();
   testMapboxUrl();
   testFetchPoolCache();

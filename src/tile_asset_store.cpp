@@ -1,21 +1,28 @@
 #include "tile_asset_store.hpp"
 
+#include "terrarium.hpp"
+
+#include <utility>
+
 namespace atl
 {
 
-bool TileAssetStore::isResident(NodeCoords coords) const
+template <typename Payload>
+bool TileAssetStore<Payload>::isResident(NodeCoords coords) const
 {
   const auto it = records_.find(coords);
   return it != records_.end() && it->second.state == TileAssetState::Resident;
 }
 
-bool TileAssetStore::canRequest(NodeCoords coords, TimePoint now) const
+template <typename Payload>
+bool TileAssetStore<Payload>::canRequest(NodeCoords coords, TimePoint now) const
 {
   const auto it = records_.find(coords);
   return it == records_.end() || requestable(it->second, now);
 }
 
-std::optional<std::uint64_t> TileAssetStore::beginRequest(NodeCoords coords, TimePoint now)
+template <typename Payload>
+std::optional<std::uint64_t> TileAssetStore<Payload>::beginRequest(NodeCoords coords, TimePoint now)
 {
   auto [it, _] = records_.try_emplace(coords);
   Record& record = it->second;
@@ -33,7 +40,8 @@ std::optional<std::uint64_t> TileAssetStore::beginRequest(NodeCoords coords, Tim
   return record.generation;
 }
 
-void TileAssetStore::cancelRequest(NodeCoords coords, std::uint64_t generation)
+template <typename Payload>
+void TileAssetStore<Payload>::cancelRequest(NodeCoords coords, std::uint64_t generation)
 {
   Record* record = findInFlight(coords, generation);
   if (record == nullptr)
@@ -47,12 +55,14 @@ void TileAssetStore::cancelRequest(NodeCoords coords, std::uint64_t generation)
   --inFlightCount_;
 }
 
-bool TileAssetStore::acceptsResult(NodeCoords coords, std::uint64_t generation) const
+template <typename Payload>
+bool TileAssetStore<Payload>::acceptsResult(NodeCoords coords, std::uint64_t generation) const
 {
   return findInFlight(coords, generation) != nullptr;
 }
 
-void TileAssetStore::markFailed(NodeCoords coords, std::uint64_t generation, TimePoint retryAt)
+template <typename Payload>
+void TileAssetStore<Payload>::markFailed(NodeCoords coords, std::uint64_t generation, TimePoint retryAt)
 {
   Record* record = findInFlight(coords, generation);
   if (record == nullptr)
@@ -66,8 +76,9 @@ void TileAssetStore::markFailed(NodeCoords coords, std::uint64_t generation, Tim
   --inFlightCount_;
 }
 
-void TileAssetStore::makeResident(
-  NodeCoords coords, std::uint64_t generation, gpu::TextureHandle texture, std::uint64_t frame)
+template <typename Payload>
+void TileAssetStore<Payload>::makeResident(
+  NodeCoords coords, std::uint64_t generation, Payload payload, std::uint64_t frame)
 {
   Record* record = findInFlight(coords, generation);
   if (record == nullptr)
@@ -77,25 +88,27 @@ void TileAssetStore::makeResident(
 
   record->state = TileAssetState::Resident;
   record->retryAt = 0;
-  record->texture = texture;
+  record->payload = std::move(payload);
   record->lastUsedFrame = frame;
   record->metadataOrder = advanceCursor(metadataCursor_);
   --inFlightCount_;
   ++residentCount_;
-  residentBytes_ += texture.size;
+  residentBytes_ += record->payload.size;
 }
 
-const gpu::TextureHandle* TileAssetStore::texture(NodeCoords coords) const
+template <typename Payload>
+const Payload* TileAssetStore<Payload>::payload(NodeCoords coords) const
 {
   const auto it = records_.find(coords);
   if (it == records_.end() || it->second.state != TileAssetState::Resident)
   {
     return nullptr;
   }
-  return &it->second.texture;
+  return &it->second.payload;
 }
 
-void TileAssetStore::touch(NodeCoords coords, std::uint64_t frame)
+template <typename Payload>
+void TileAssetStore<Payload>::touch(NodeCoords coords, std::uint64_t frame)
 {
   const auto it = records_.find(coords);
   if (it != records_.end() && it->second.state == TileAssetState::Resident)
@@ -105,13 +118,15 @@ void TileAssetStore::touch(NodeCoords coords, std::uint64_t frame)
   }
 }
 
-TileAssetState TileAssetStore::state(NodeCoords coords) const
+template <typename Payload>
+TileAssetState TileAssetStore<Payload>::state(NodeCoords coords) const
 {
   const auto it = records_.find(coords);
   return it == records_.end() ? TileAssetState::Missing : it->second.state;
 }
 
-void TileAssetStore::trimMetadata(TimePoint now)
+template <typename Payload>
+void TileAssetStore<Payload>::trimMetadata(TimePoint now)
 {
   if (records_.size() <= MAX_METADATA_RECORDS)
   {
@@ -144,13 +159,15 @@ void TileAssetStore::trimMetadata(TimePoint now)
   }
 }
 
-bool TileAssetStore::requestable(const Record& record, TimePoint now)
+template <typename Payload>
+bool TileAssetStore<Payload>::requestable(const Record& record, TimePoint now)
 {
   return record.state == TileAssetState::Missing ||
          (record.state == TileAssetState::CoolingDown && now >= record.retryAt);
 }
 
-std::uint64_t TileAssetStore::advanceCursor(std::uint64_t& cursor)
+template <typename Payload>
+std::uint64_t TileAssetStore<Payload>::advanceCursor(std::uint64_t& cursor)
 {
   if (++cursor == 0)
   {
@@ -159,7 +176,9 @@ std::uint64_t TileAssetStore::advanceCursor(std::uint64_t& cursor)
   return cursor;
 }
 
-const TileAssetStore::Record* TileAssetStore::findInFlight(NodeCoords coords, std::uint64_t generation) const
+template <typename Payload>
+const typename TileAssetStore<Payload>::Record* TileAssetStore<Payload>::findInFlight(
+  NodeCoords coords, std::uint64_t generation) const
 {
   const auto it = records_.find(coords);
   if (it == records_.end() || it->second.state != TileAssetState::InFlight || it->second.generation != generation)
@@ -169,9 +188,13 @@ const TileAssetStore::Record* TileAssetStore::findInFlight(NodeCoords coords, st
   return &it->second;
 }
 
-TileAssetStore::Record* TileAssetStore::findInFlight(NodeCoords coords, std::uint64_t generation)
+template <typename Payload>
+typename TileAssetStore<Payload>::Record* TileAssetStore<Payload>::findInFlight(NodeCoords coords, std::uint64_t generation)
 {
   return const_cast<Record*>(static_cast<const TileAssetStore&>(*this).findInFlight(coords, generation));
 }
+
+template class TileAssetStore<gpu::TextureHandle>;
+template class TileAssetStore<HeightfieldTile>;
 
 } // namespace atl

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "elevation_streamer.hpp"
 #include "lru_cache.hpp"
 #include "tile_lod_selector.hpp"
 #include "tile_planner.hpp"
@@ -9,6 +10,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 namespace atl
 {
@@ -20,18 +22,29 @@ class Allocator;
 
 class Camera;
 
+struct GeometryEntry
+{
+  entt::entity entity = entt::null;
+  std::optional<NodeCoords> heightSource; // elevation source baked into the vertices; rebuild when it changes
+};
+
 class TileManager
 {
 public:
   static constexpr std::size_t CAPACITY = 8192;
 
-  void init(entt::registry* registry, gpu::Allocator* allocator, TileFetchConfig fetchConfig = {});
+  void init(
+    entt::registry* registry,
+    gpu::Allocator* allocator,
+    TileFetchConfig fetchConfig = {},
+    TileFetchConfig elevationConfig = terrariumFetchConfig());
   void cleanup();
   void update(const Camera& camera, TimePoint now);
   TileStreamerStats stats() const { return streamer_.stats(); }
+  ElevationStreamerStats elevationStats() const { return elevationStreamer_.stats(); }
 
 private:
-  entt::entity ensureGeometry(NodeCoords coords, TimePoint now);
+  entt::entity ensureGeometry(NodeCoords coords, TimePoint now, const NodeCoords* heightSource);
   void destroyGeometry(entt::entity entity);
   void logStreamerStats(TimePoint now);
 
@@ -40,9 +53,10 @@ private:
   TileLodSelector lodSelector_;
   TilePlanner planner_;
   TileStreamer streamer_;
+  ElevationStreamer elevationStreamer_;
   std::uint64_t frame_ = 0;
   TimePoint lastStatsLog_ = 0;
-  LRUCache<NodeCoords, entt::entity, CAPACITY, NodeCoordsHasher, 16> geometryCache_;
+  LRUCache<NodeCoords, GeometryEntry, CAPACITY, NodeCoordsHasher, 16> geometryCache_;
 };
 
 } // namespace atl

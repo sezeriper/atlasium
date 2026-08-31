@@ -3,6 +3,7 @@
 #include "culling.hpp"
 #include "gpu/vertex.hpp"
 #include "math.hpp"
+#include "terrarium.hpp"
 
 #include <span>
 #include <vector>
@@ -19,7 +20,9 @@ namespace atl
 constexpr gpu::Index GRID_RESOLUTION = 16;
 constexpr std::size_t NUM_VERTICES_PER_TILE = (GRID_RESOLUTION + 1) * (GRID_RESOLUTION + 1);
 constexpr std::size_t VERTEX_BUFFER_SIZE_PER_TILE = NUM_VERTICES_PER_TILE * sizeof(gpu::Vertex);
-static void generateTileVertices(const NodeCoords tile, const ECEFCoords tileCenter, std::span<gpu::Vertex> vertices)
+static void generateTileVertices(
+  const NodeCoords tile, const ECEFCoords tileCenter, std::span<gpu::Vertex> vertices,
+  const HeightfieldSampler* heightSampler)
 {
   const double coordx = static_cast<double>(tile.x);
   const double coordy = static_cast<double>(tile.y);
@@ -54,12 +57,16 @@ static void generateTileVertices(const NodeCoords tile, const ECEFCoords tileCen
       const double y = N * cos_lat * glm::sin(lon);
 
       const glm::dvec3 posDouble{x, y, z};
-      const glm::dvec3 localPosDouble = posDouble - tileCenter;
-      const glm::vec3 position = glm::vec3(localPosDouble);
-
-      const glm::vec3 normal = glm::normalize(
+      const glm::dvec3 normalDouble = glm::normalize(
         glm::dvec3(
           posDouble.x / SEMI_MAJOR_SQUARED, posDouble.y / SEMI_MAJOR_SQUARED, posDouble.z / SEMI_MINOR_SQUARED));
+      const double height = heightSampler != nullptr
+        ? static_cast<double>(heightSampler->sample(static_cast<float>(u), static_cast<float>(v)))
+        : 0.0;
+      const glm::dvec3 displaced = posDouble + normalDouble * height;
+
+      const glm::vec3 position = glm::vec3(displaced - tileCenter);
+      const glm::vec3 normal = glm::vec3(normalDouble);
 
       const gpu::Vertex vertex{
         .position = position,

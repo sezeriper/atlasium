@@ -15,6 +15,7 @@
 namespace atl
 {
 
+template <typename Payload>
 class TileAssetStore
 {
 public:
@@ -26,8 +27,8 @@ public:
   void cancelRequest(NodeCoords coords, std::uint64_t generation);
   bool acceptsResult(NodeCoords coords, std::uint64_t generation) const;
   void markFailed(NodeCoords coords, std::uint64_t generation, TimePoint retryAt);
-  void makeResident(NodeCoords coords, std::uint64_t generation, gpu::TextureHandle texture, std::uint64_t frame);
-  const gpu::TextureHandle* texture(NodeCoords coords) const;
+  void makeResident(NodeCoords coords, std::uint64_t generation, Payload payload, std::uint64_t frame);
+  const Payload* payload(NodeCoords coords) const;
   void touch(NodeCoords coords, std::uint64_t frame);
 
   template <typename F>
@@ -55,7 +56,7 @@ public:
     {
       if (record.state == TileAssetState::Resident && record.lastUsedFrame < protectedSinceFrame)
       {
-        candidates.push_back({coords, record.lastUsedFrame, record.texture.size});
+        candidates.push_back({coords, record.lastUsedFrame, record.payload.size});
       }
     }
 
@@ -94,11 +95,11 @@ public:
     for (std::size_t i = 0; i < selectedCount; ++i)
     {
       auto& record = records_.at(candidates[i].coords);
-      onEvict(record.texture);
-      residentBytes_ -= record.texture.size;
+      onEvict(record.payload);
+      residentBytes_ -= record.payload.size;
       --residentCount_;
       record.state = TileAssetState::Missing;
-      record.texture = {};
+      record.payload = {};
       record.lastUsedFrame = 0;
       record.retryAt = 0;
       record.metadataOrder = advanceCursor(metadataCursor_);
@@ -113,7 +114,7 @@ public:
     {
       if (record.state == TileAssetState::Resident)
       {
-        onRelease(record.texture);
+        onRelease(record.payload);
       }
     }
     records_.clear();
@@ -131,14 +132,14 @@ public:
 
 private:
   struct Record
-{
-  TileAssetState state = TileAssetState::Missing;
-  std::uint64_t generation = 0;
-  TimePoint retryAt = 0;
-  gpu::TextureHandle texture{};
-  std::uint64_t lastUsedFrame = 0;
-  std::uint64_t metadataOrder = 0;
-};
+  {
+    TileAssetState state = TileAssetState::Missing;
+    std::uint64_t generation = 0;
+    TimePoint retryAt = 0;
+    Payload payload{}; // must expose a Uint32 `size` member for byte accounting
+    std::uint64_t lastUsedFrame = 0;
+    std::uint64_t metadataOrder = 0;
+  };
 
   static bool requestable(const Record& record, TimePoint now);
   static std::uint64_t advanceCursor(std::uint64_t& cursor);

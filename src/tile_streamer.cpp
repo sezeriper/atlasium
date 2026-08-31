@@ -10,16 +10,6 @@
 namespace atl
 {
 
-namespace
-{
-
-constexpr double FAILURE_COOLDOWN_SECONDS = 3.0;
-constexpr double NOT_FOUND_COOLDOWN_SECONDS = 60.0;
-constexpr double AUTH_COOLDOWN_SECONDS = 3600.0;
-constexpr double RATE_LIMIT_COOLDOWN_SECONDS = 30.0;
-
-} // namespace
-
 void TileStreamer::init(gpu::Allocator* allocator, std::size_t workerCount, TileFetchConfig fetchConfig)
 {
   assert(allocator != nullptr);
@@ -132,30 +122,13 @@ void TileStreamer::drainDecodeResults(std::uint64_t frame, TimePoint now)
 void TileStreamer::submit(std::span<const TileRequest> requests, TimePoint now)
 {
   assert(allocator_ != nullptr);
-
-  for (const TileRequest& request : requests)
-  {
-    const std::optional<std::uint64_t> generation = assets_.beginRequest(request.coords, now);
-    if (!generation.has_value())
-    {
-      continue;
-    }
-
-    if (!fetchPool_.trySubmit({.coords = request.coords, .generation = *generation}))
-    {
-      assets_.cancelRequest(request.coords, *generation);
-      ++queueDrops_;
-      continue;
-    }
-    ++submitted_;
-  }
+  StreamerCore<gpu::TextureHandle>::submit(requests, now);
 }
 
 TileStreamerStats TileStreamer::stats() const
 {
   assert(allocator_ != nullptr);
-  const TileFetchPoolStats fetch = fetchPool_.stats();
-  return {
+  TileStreamerStats stats{
     .submitted = submitted_,
     .loaded = loaded_,
     .failures = failures_,
@@ -165,12 +138,9 @@ TileStreamerStats TileStreamer::stats() const
     .outstanding = assets_.inFlightCount(),
     .resident = assets_.residentCount(),
     .textureBytes = assets_.residentBytes(),
-    .networkRequests = fetch.networkRequests,
-    .networkBytes = fetch.networkBytes,
-    .cacheWrites = fetch.cacheWrites,
-    .cacheHits = fetch.cacheHits,
-    .notFound = fetch.notFound,
   };
+  fillFetchStats(stats);
+  return stats;
 }
 
 TileStreamer::ProcessOutcome TileStreamer::processResult(TileLoadResult&& result, std::uint64_t frame, TimePoint now)
@@ -231,25 +201,6 @@ void TileStreamer::releaseTexture(gpu::TextureHandle texture)
 {
   assert(texture.texture != nullptr);
   allocator_->releaseTexture(texture.texture);
-}
-
-TimePoint TileStreamer::retryAtFor(TileFetchError error, TimePoint now) const
-{
-  const double cooldown = [error]
-  {
-    switch (error)
-    {
-      case TileFetchError::NotFound:
-        return NOT_FOUND_COOLDOWN_SECONDS;
-      case TileFetchError::Auth:
-        return AUTH_COOLDOWN_SECONDS;
-      case TileFetchError::RateLimited:
-        return RATE_LIMIT_COOLDOWN_SECONDS;
-      default:
-        return FAILURE_COOLDOWN_SECONDS;
-    }
-  }();
-  return now + static_cast<TimePoint>(frequency * cooldown);
 }
 
 } // namespace atl

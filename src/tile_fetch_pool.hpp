@@ -15,6 +15,7 @@
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -52,6 +53,7 @@ struct TileFetchConfig
   std::string tilesetId = std::string(MAPBOX_TILESET_ID);
   std::string accessToken; // empty AND empty urlTemplate => network disabled
   std::string urlTemplate; // empty => default Mapbox URL via mapboxTileUrl
+  std::string fileExtension = ".jpeg"; // cache filename extension
   std::uint32_t maxNetworkZoom = MAPBOX_DEFAULT_MAX_ZOOM;
   std::filesystem::path cacheRoot; // local tile store; REQUIRED non-empty
   std::size_t maxCacheBytes = 1024ull * 1024 * 1024;
@@ -77,8 +79,8 @@ struct TileFetchPoolStats
   std::size_t cacheBytes = 0;  // current cache size estimate
 };
 
-// Shared on-disk tile path convention: root / level / x / (y + ".jpeg"); local cache layout.
-std::filesystem::path tileFilePath(const std::filesystem::path& root, NodeCoords coords);
+// Shared on-disk tile path convention: root / level / x / (y + extension); local cache layout.
+std::filesystem::path tileFilePath(const std::filesystem::path& root, NodeCoords coords, std::string_view extension);
 
 class TileFetchPool
 {
