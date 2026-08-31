@@ -24,7 +24,6 @@ struct TileStreamerStats
   std::size_t outstanding = 0;
   std::size_t resident = 0;
   std::size_t textureBytes = 0;
-  std::size_t decodedQueueBytes = 0;
   std::uint64_t networkRequests = 0;
   std::uint64_t networkBytes = 0;
   std::uint64_t cacheWrites = 0;

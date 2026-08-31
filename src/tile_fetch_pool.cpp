@@ -37,9 +37,8 @@ void TileFetchPool::init(TileFetchConfig config, TileFetchPoolLimits limits)
 {
   assert(!config.cacheRoot.empty());
   config_ = std::move(config);
-  limits_ = limits;
-  limits_.maxQueuedRequests = std::max<std::size_t>(1, limits_.maxQueuedRequests);
-  limits_.maxQueuedResults = std::max<std::size_t>(1, limits_.maxQueuedResults);
+  requests_.init(limits.maxQueuedRequests);
+  results_.init(limits.maxQueuedResults);
 
   if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK)
   {
@@ -105,8 +104,8 @@ void TileFetchPool::start()
 void TileFetchPool::stop()
 {
   closed_.store(true, std::memory_order_release);
-  requestCv_.notify_all();
-  resultCv_.notify_all();
+  requests_.close();
+  results_.close();
 
   if (worker_.joinable())
   {
@@ -136,14 +135,8 @@ void TileFetchPool::stop()
     curl_global_cleanup();
   }
 
-  {
-    std::lock_guard lock(requestMutex_);
-    requests_.clear();
-  }
-  {
-    std::lock_guard lock(resultMutex_);
-    results_.clear();
-  }
+  requests_.clear();
+  results_.clear();
 }
 
 bool TileFetchPool::trySubmit(TileFetchRequest request)
@@ -153,45 +146,20 @@ bool TileFetchPool::trySubmit(TileFetchRequest request)
     return false;
   }
 
+  if (!requests_.tryPush(std::move(request)))
   {
-    std::lock_guard lock(requestMutex_);
-    if (closed_.load(std::memory_order_acquire) || requests_.size() >= limits_.maxQueuedRequests)
-    {
-      dropped_.fetch_add(1, std::memory_order_relaxed);
-      return false;
-    }
-    requests_.push_back(request);
+    dropped_.fetch_add(1, std::memory_order_relaxed);
+    return false;
   }
-
   submitted_.fetch_add(1, std::memory_order_relaxed);
-  requestCv_.notify_one();
   return true;
 }
 
-std::optional<TileFetchResult> TileFetchPool::tryPopResult()
-{
-  std::optional<TileFetchResult> result;
-  {
-    std::lock_guard lock(resultMutex_);
-    if (results_.empty())
-    {
-      return std::nullopt;
-    }
-
-    result.emplace(std::move(results_.front()));
-    results_.pop_front();
-  }
-  resultCv_.notify_one();
-  return result;
-}
+std::optional<TileFetchResult> TileFetchPool::tryPopResult() { return results_.tryPop(); }
 
 TileFetchPoolStats TileFetchPool::stats() const
 {
-  std::size_t queuedRequests = 0;
-  {
-    std::lock_guard lock(requestMutex_);
-    queuedRequests = requests_.size();
-  }
+  const std::size_t queuedRequests = requests_.size();
 
   return {
     .submitted = submitted_.load(std::memory_order_relaxed),
@@ -253,51 +221,43 @@ void TileFetchPool::drainRequestQueue()
 {
   for (;;)
   {
-    TileFetchRequest request;
+    std::optional<TileFetchRequest> request = requests_.tryPop();
+    if (!request.has_value())
     {
-      std::lock_guard lock(requestMutex_);
-      if (requests_.empty())
-      {
-        break;
-      }
-      request = std::move(requests_.front());
-      requests_.pop_front();
+      break;
     }
 
     if (multi_ == nullptr)
     {
       failures_.fetch_add(1, std::memory_order_relaxed);
-      pushResult(
-        {.coords = request.coords, .generation = request.generation, .error = TileFetchError::Network});
+      pushResult({.coords = request->coords, .generation = request->generation, .error = TileFetchError::Network});
       continue;
     }
 
-    const std::filesystem::path cachePath = tileFilePath(config_.cacheRoot, request.coords);
+    const std::filesystem::path cachePath = tileFilePath(config_.cacheRoot, request->coords);
     std::error_code ec;
     if (std::filesystem::is_regular_file(cachePath, ec))
     {
       cacheHits_.fetch_add(1, std::memory_order_relaxed);
-      pushResult({.coords = request.coords, .generation = request.generation, .path = cachePath});
+      pushResult({.coords = request->coords, .generation = request->generation, .path = cachePath});
       continue;
     }
 
-    if (request.coords.level > config_.maxNetworkZoom)
+    if (request->coords.level > config_.maxNetworkZoom)
     {
       notFound_.fetch_add(1, std::memory_order_relaxed);
-      pushResult(
-        {.coords = request.coords, .generation = request.generation, .error = TileFetchError::NotFound});
+      pushResult({.coords = request->coords, .generation = request->generation, .error = TileFetchError::NotFound});
       continue;
     }
 
     if (config_.accessToken.empty() && config_.urlTemplate.empty())
     {
       notFound_.fetch_add(1, std::memory_order_relaxed);
-      pushResult(
-        {.coords = request.coords, .generation = request.generation, .error = TileFetchError::NotFound});
+      pushResult({.coords = request->coords, .generation = request->generation, .error = TileFetchError::NotFound});
       continue;
     }
 
-    startTransfer(request, cachePath);
+    startTransfer(std::move(*request), cachePath);
   }
 }
 
@@ -308,15 +268,14 @@ void TileFetchPool::startTransfer(TileFetchRequest request, const std::filesyste
   if (ec)
   {
     failures_.fetch_add(1, std::memory_order_relaxed);
-    pushResult(
-      {.coords = request.coords, .generation = request.generation, .error = TileFetchError::CacheWrite});
+    pushResult({.coords = request.coords, .generation = request.generation, .error = TileFetchError::CacheWrite});
     return;
   }
 
-  const std::string url = config_.urlTemplate.empty()
-                            ? mapboxTileUrl(config_.tilesetId, config_.accessToken, request.coords)
-                            : substituteUrlTemplate(
-                                config_.urlTemplate, request.coords, config_.tilesetId, config_.accessToken);
+  const std::string url =
+    config_.urlTemplate.empty()
+      ? mapboxTileUrl(config_.tilesetId, config_.accessToken, request.coords)
+      : substituteUrlTemplate(config_.urlTemplate, request.coords, config_.tilesetId, config_.accessToken);
 
   auto transfer = std::make_unique<Transfer>();
   transfer->request = request;
@@ -327,8 +286,7 @@ void TileFetchPool::startTransfer(TileFetchRequest request, const std::filesyste
   if (!transfer->file.is_open())
   {
     failures_.fetch_add(1, std::memory_order_relaxed);
-    pushResult(
-      {.coords = request.coords, .generation = request.generation, .error = TileFetchError::CacheWrite});
+    pushResult({.coords = request.coords, .generation = request.generation, .error = TileFetchError::CacheWrite});
     return;
   }
 
@@ -463,15 +421,7 @@ void TileFetchPool::drainCompletedTransfers()
 
 void TileFetchPool::pushResult(TileFetchResult result)
 {
-  std::unique_lock lock(resultMutex_);
-  resultCv_.wait(
-    lock,
-    [this] { return closed_.load(std::memory_order_acquire) || results_.size() < limits_.maxQueuedResults; });
-  if (closed_.load(std::memory_order_acquire))
-  {
-    return; // stopping; discard rather than grow unbounded
-  }
-  results_.push_back(std::move(result));
+  static_cast<void>(results_.pushBlocking(std::move(result))); // false on close discards the result
 }
 
 void TileFetchPool::pruneCacheIfNeeded()
@@ -536,8 +486,7 @@ void TileFetchPool::logAuthThrottled()
     return;
   }
   SDL_LogError(
-    SDL_LOG_CATEGORY_APPLICATION,
-    "Mapbox tile authentication failed (HTTP 401/403); check MAPBOX_ACCESS_TOKEN");
+    SDL_LOG_CATEGORY_APPLICATION, "Mapbox tile authentication failed (HTTP 401/403); check MAPBOX_ACCESS_TOKEN");
 }
 
 } // namespace atl

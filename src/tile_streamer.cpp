@@ -158,7 +158,6 @@ TileStreamerStats TileStreamer::stats() const
     .outstanding = assets_.inFlightCount(),
     .resident = assets_.residentCount(),
     .textureBytes = assets_.residentBytes(),
-    .decodedQueueBytes = decodePool_.queuedResultBytes(),
     .networkRequests = fetch.networkRequests,
     .networkBytes = fetch.networkBytes,
     .cacheWrites = fetch.cacheWrites,
@@ -224,10 +223,7 @@ void TileStreamer::releaseTexture(gpu::TextureHandle texture)
   allocator_->releaseTexture(texture.texture);
 }
 
-TimePoint TileStreamer::retryAt(TimePoint now) const
-{
-  return retryAtFor(TileFetchError::Network, now);
-}
+TimePoint TileStreamer::retryAt(TimePoint now) const { return retryAtFor(TileFetchError::Network, now); }
 
 TimePoint TileStreamer::retryAtFor(TileFetchError error, TimePoint now) const
 {

@@ -1,12 +1,10 @@
 #pragma once
 
+#include "bounded_queue.hpp"
 #include "tile_streaming_types.hpp"
 
 #include <atomic>
-#include <condition_variable>
 #include <cstddef>
-#include <deque>
-#include <mutex>
 #include <optional>
 #include <stop_token>
 #include <thread>
@@ -32,7 +30,6 @@ public:
 
   std::size_t queuedRequestCount() const;
   std::size_t queuedResultCount() const;
-  std::size_t queuedResultBytes() const;
   std::uint64_t submittedCount() const { return submitted_.load(std::memory_order_relaxed); }
   std::uint64_t successCount() const { return successes_.load(std::memory_order_relaxed); }
   std::uint64_t failureCount() const { return failures_.load(std::memory_order_relaxed); }
@@ -44,20 +41,13 @@ private:
   void workerLoop(std::stop_token stopToken);
 
   std::size_t workerCount_ = 0;
-  TileDecodePoolLimits limits_;
 
   std::vector<std::jthread> workers_;
   std::atomic<bool> started_{false};
   std::atomic<bool> closed_{false};
 
-  mutable std::mutex requestMutex_;
-  std::condition_variable_any requestCv_;
-  std::deque<TileLoadRequest> requests_;
-
-  mutable std::mutex resultMutex_;
-  std::condition_variable_any resultCv_;
-  std::deque<TileLoadResult> results_;
-  std::size_t queuedResultBytes_ = 0;
+  BoundedQueue<TileLoadRequest> requests_;
+  BoundedQueue<TileLoadResult> results_;
 
   std::atomic<std::uint64_t> submitted_{0};
   std::atomic<std::uint64_t> successes_{0};

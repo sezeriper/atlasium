@@ -98,10 +98,8 @@ TileLoadResult decodeTile(tjhandle decompressor, TileLoadRequest request)
 void TileDecodePool::init(std::size_t workerCount, TileDecodePoolLimits limits)
 {
   workerCount_ = std::max<std::size_t>(1, workerCount);
-  limits_ = limits;
-  limits_.maxQueuedRequests = std::max<std::size_t>(1, limits_.maxQueuedRequests);
-  limits_.maxQueuedResults = std::max<std::size_t>(1, limits_.maxQueuedResults);
-  limits_.maxDecodedResultBytes = std::max<std::size_t>(TILE_RGBA_BYTES, limits_.maxDecodedResultBytes);
+  requests_.init(limits.maxQueuedRequests);
+  results_.init(limits.maxQueuedResults);
 }
 
 TileDecodePool::~TileDecodePool() { stop(); }
@@ -129,13 +127,12 @@ void TileDecodePool::start()
 void TileDecodePool::stop()
 {
   closed_.store(true, std::memory_order_release);
+  requests_.close();
+  results_.close();
   for (auto& worker : workers_)
   {
     worker.request_stop();
   }
-  requestCv_.notify_all();
-  resultCv_.notify_all();
-
   for (auto& worker : workers_)
   {
     if (worker.joinable())
@@ -144,16 +141,8 @@ void TileDecodePool::stop()
     }
   }
   workers_.clear();
-
-  {
-    std::lock_guard lock(requestMutex_);
-    requests_.clear();
-  }
-  {
-    std::lock_guard lock(resultMutex_);
-    results_.clear();
-    queuedResultBytes_ = 0;
-  }
+  requests_.clear();
+  results_.clear();
 }
 
 bool TileDecodePool::trySubmit(TileLoadRequest request)
@@ -163,57 +152,20 @@ bool TileDecodePool::trySubmit(TileLoadRequest request)
     return false;
   }
 
+  if (!requests_.tryPush(std::move(request)))
   {
-    std::lock_guard lock(requestMutex_);
-    if (closed_.load(std::memory_order_acquire) || requests_.size() >= limits_.maxQueuedRequests)
-    {
-      droppedRequests_.fetch_add(1, std::memory_order_relaxed);
-      return false;
-    }
-    requests_.push_back(request);
+    droppedRequests_.fetch_add(1, std::memory_order_relaxed);
+    return false;
   }
-
   submitted_.fetch_add(1, std::memory_order_relaxed);
-  requestCv_.notify_one();
   return true;
 }
 
-std::optional<TileLoadResult> TileDecodePool::tryPopResult()
-{
-  std::optional<TileLoadResult> result;
-  {
-    std::lock_guard lock(resultMutex_);
-    if (results_.empty())
-    {
-      return std::nullopt;
-    }
+std::optional<TileLoadResult> TileDecodePool::tryPopResult() { return results_.tryPop(); }
 
-    const std::size_t bytes = results_.front().rgba.size();
-    result.emplace(std::move(results_.front()));
-    results_.pop_front();
-    queuedResultBytes_ -= bytes;
-  }
-  resultCv_.notify_one();
-  return result;
-}
+std::size_t TileDecodePool::queuedRequestCount() const { return requests_.size(); }
 
-std::size_t TileDecodePool::queuedRequestCount() const
-{
-  std::lock_guard lock(requestMutex_);
-  return requests_.size();
-}
-
-std::size_t TileDecodePool::queuedResultCount() const
-{
-  std::lock_guard lock(resultMutex_);
-  return results_.size();
-}
-
-std::size_t TileDecodePool::queuedResultBytes() const
-{
-  std::lock_guard lock(resultMutex_);
-  return queuedResultBytes_;
-}
+std::size_t TileDecodePool::queuedResultCount() const { return results_.size(); }
 
 std::size_t TileDecodePool::defaultWorkerCount()
 {
@@ -224,26 +176,15 @@ std::size_t TileDecodePool::defaultWorkerCount()
 void TileDecodePool::workerLoop(std::stop_token stopToken)
 {
   tjhandle decompressor = tj3Init(TJINIT_DECOMPRESS);
-
-  while (!stopToken.stop_requested())
+  for (;;)
   {
-    TileLoadRequest request;
+    std::optional<TileLoadRequest> request = requests_.waitPop(stopToken);
+    if (!request.has_value())
     {
-      std::unique_lock lock(requestMutex_);
-      requestCv_.wait(
-        lock, stopToken, [this] { return closed_.load(std::memory_order_acquire) || !requests_.empty(); });
-      if (stopToken.stop_requested() || closed_.load(std::memory_order_acquire))
-      {
-        break;
-      }
-
-      request = std::move(requests_.front());
-      requests_.pop_front();
+      break;
     }
-
-    TileLoadResult result = decodeTile(decompressor, request);
-    const bool successful = result.ok();
-    if (successful)
+    TileLoadResult result = decodeTile(decompressor, *request);
+    if (result.ok())
     {
       successes_.fetch_add(1, std::memory_order_relaxed);
     }
@@ -251,29 +192,11 @@ void TileDecodePool::workerLoop(std::stop_token stopToken)
     {
       failures_.fetch_add(1, std::memory_order_relaxed);
     }
-
-    const std::size_t resultBytes = result.rgba.size();
+    if (!results_.pushBlocking(std::move(result), stopToken))
     {
-      std::unique_lock lock(resultMutex_);
-      resultCv_.wait(
-        lock,
-        stopToken,
-        [this, successful, resultBytes]
-        {
-          return closed_.load(std::memory_order_acquire) ||
-                 (results_.size() < limits_.maxQueuedResults &&
-                  (!successful || queuedResultBytes_ + resultBytes <= limits_.maxDecodedResultBytes));
-        });
-      if (stopToken.stop_requested() || closed_.load(std::memory_order_acquire))
-      {
-        break;
-      }
-
-      results_.push_back(std::move(result));
-      queuedResultBytes_ += resultBytes;
+      break;
     }
   }
-
   if (decompressor != NULL)
   {
     tj3Destroy(decompressor);

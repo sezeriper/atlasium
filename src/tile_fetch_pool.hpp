@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bounded_queue.hpp"
 #include "mapbox_tiles.hpp"
 #include "quadtree.hpp"
 #include "time.hpp"
@@ -7,13 +8,10 @@
 #include <curl/curl.h>
 
 #include <atomic>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <filesystem>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <stop_token>
 #include <string>
@@ -52,8 +50,8 @@ struct TileFetchResult
 struct TileFetchConfig
 {
   std::string tilesetId = std::string(MAPBOX_TILESET_ID);
-  std::string accessToken;         // empty AND empty urlTemplate => network disabled
-  std::string urlTemplate;         // empty => default Mapbox URL via mapboxTileUrl
+  std::string accessToken; // empty AND empty urlTemplate => network disabled
+  std::string urlTemplate; // empty => default Mapbox URL via mapboxTileUrl
   std::uint32_t maxNetworkZoom = MAPBOX_DEFAULT_MAX_ZOOM;
   std::filesystem::path cacheRoot; // local tile store; REQUIRED non-empty
   std::size_t maxCacheBytes = 1024ull * 1024 * 1024;
@@ -112,7 +110,6 @@ private:
   void logAuthThrottled();
 
   TileFetchConfig config_;
-  TileFetchPoolLimits limits_;
 
   CURLM* multi_ = nullptr;
   std::vector<std::unique_ptr<Transfer>> transfers_;
@@ -122,13 +119,8 @@ private:
   std::atomic<bool> started_{false};
   std::atomic<bool> closed_{false};
 
-  mutable std::mutex requestMutex_;
-  std::condition_variable_any requestCv_;
-  std::deque<TileFetchRequest> requests_;
-
-  mutable std::mutex resultMutex_;
-  std::condition_variable_any resultCv_;
-  std::deque<TileFetchResult> results_;
+  BoundedQueue<TileFetchRequest> requests_;
+  BoundedQueue<TileFetchResult> results_;
 
   std::atomic<std::uint64_t> submitted_{0};
   std::atomic<std::uint64_t> cacheHits_{0};

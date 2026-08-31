@@ -80,7 +80,6 @@ struct TileDecodePoolLimits
 {
   std::size_t maxQueuedRequests = 4096;
   std::size_t maxQueuedResults = 512;
-  std::size_t maxDecodedResultBytes = 64 * 1024 * 1024;
 };
 
 } // namespace atl

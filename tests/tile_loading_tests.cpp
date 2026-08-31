@@ -334,17 +334,13 @@ void testLodSse()
   expect(maxLeafLevelAt(75.0f, 1080.0f, 1000.0) > 0, "SSE selection returns visible leaves at baseline");
 
   // Smaller fov enlarges every tile's projected error → refinement goes deeper (measured: level 17 vs 15).
-  expect(
-    maxLeafLevelAt(3.0f, 1080.0f, 1000.0) > maxLeafLevelAt(75.0f, 1080.0f, 1000.0),
-    "narrower fov refines deeper");
+  expect(maxLeafLevelAt(3.0f, 1080.0f, 1000.0) > maxLeafLevelAt(75.0f, 1080.0f, 1000.0), "narrower fov refines deeper");
   // A taller drawing surface raises every tile's SSE (measured: level 17 vs 15).
   expect(
-    maxLeafLevelAt(75.0f, 43200.0f, 1000.0) > maxLeafLevelAt(75.0f, 1080.0f, 1000.0),
-    "taller viewport refines deeper");
+    maxLeafLevelAt(75.0f, 43200.0f, 1000.0) > maxLeafLevelAt(75.0f, 1080.0f, 1000.0), "taller viewport refines deeper");
   // Farther away → smaller SSE → coarser selection.
   expect(
-    maxLeafLevelAt(75.0f, 1080.0f, 1000.0) > maxLeafLevelAt(75.0f, 1080.0f, 5000.0),
-    "higher camera stays coarser");
+    maxLeafLevelAt(75.0f, 1080.0f, 1000.0) > maxLeafLevelAt(75.0f, 1080.0f, 5000.0), "higher camera stays coarser");
 }
 
 template <typename Predicate>
@@ -438,10 +434,7 @@ std::size_t countRegularFiles(const std::filesystem::path& root)
   return count;
 }
 
-std::size_t discardCallback(char*, std::size_t size, std::size_t count, void*)
-{
-  return size * count;
-}
+std::size_t discardCallback(char*, std::size_t size, std::size_t count, void*) { return size * count; }
 
 void testDecodePool()
 {
@@ -534,8 +527,7 @@ void testDecodePool()
   }
 
   {
-    TileDecodePoolLimits limits{
-      .maxQueuedRequests = 2, .maxQueuedResults = 1, .maxDecodedResultBytes = TILE_RGBA_BYTES};
+    TileDecodePoolLimits limits{.maxQueuedRequests = 2, .maxQueuedResults = 1};
     TileDecodePool pool;
     pool.init(1, limits);
     pool.start();
@@ -544,8 +536,7 @@ void testDecodePool()
         pool.trySubmit({.coords = node(1, 0, 1), .generation = 2, .path = tileFilePath(fixtureRoot, node(1, 0, 1))}),
       "backpressure pool accepts two fixture requests");
     expect(
-      waitUntil([&] { return pool.queuedResultCount() == 1 && pool.queuedResultBytes() == TILE_RGBA_BYTES; }),
-      "one-result limit blocks a second decoded producer");
+      waitUntil([&] { return pool.queuedResultCount() == 1; }), "one-result limit blocks a second decoded producer");
     expect(
       pool.tryPopResult().has_value() && popEventually(pool).has_value(),
       "popping a result wakes the blocked producer");
@@ -562,8 +553,7 @@ void testDecodePool()
   }
 
   {
-    TileDecodePoolLimits limits{
-      .maxQueuedRequests = 2, .maxQueuedResults = 1, .maxDecodedResultBytes = TILE_RGBA_BYTES};
+    TileDecodePoolLimits limits{.maxQueuedRequests = 2, .maxQueuedResults = 1};
     TileDecodePool pool;
     pool.init(1, limits);
     pool.start();
@@ -632,8 +622,7 @@ void testFetchPoolMissingOffline()
     result.has_value() && !result->ok() && result->error == TileFetchError::NotFound && result->generation == 1,
     "offline mode reports NotFound without network");
   const TileFetchPoolStats stats = pool.stats();
-  expect(
-    stats.notFound == 1 && stats.networkRequests == 0, "offline miss counts as notFound with zero requests");
+  expect(stats.notFound == 1 && stats.networkRequests == 0, "offline miss counts as notFound with zero requests");
   pool.stop();
 }
 
@@ -653,8 +642,7 @@ void testFetchPoolMaxZoom()
     result.has_value() && !result->ok() && result->error == TileFetchError::NotFound,
     "over-zoom tile reports NotFound");
   const TileFetchPoolStats stats = pool.stats();
-  expect(
-    stats.notFound == 1 && stats.networkRequests == 0, "over-zoom tile never reaches the network");
+  expect(stats.notFound == 1 && stats.networkRequests == 0, "over-zoom tile never reaches the network");
   pool.stop();
 }
 
@@ -790,8 +778,7 @@ void testFlyby()
   }
 
   SDL_GPUDevice* device = SDL_CreateGPUDevice(
-    SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_MSL
-      | SDL_GPU_SHADERFORMAT_METALLIB,
+    SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_METALLIB,
     false,
     NULL);
   expect(device != NULL, "fly-by: GPU device creation");
@@ -806,7 +793,7 @@ void testFlyby()
   entt::registry registry;
   TileManager tileManager;
   TileFetchConfig fetchConfig;
-  fetchConfig.cacheRoot = tileRoot;                // pre-populated fixtures serve as the local tile store
+  fetchConfig.cacheRoot = tileRoot;                      // pre-populated fixtures serve as the local tile store
   fetchConfig.maxCacheBytes = 8ull * 1024 * 1024 * 1024; // offline; never evict the fixture tree
   tileManager.init(&registry, &allocator, std::move(fetchConfig));
 

@@ -56,6 +56,7 @@ No project lint command, formatter wrapper, package-manager manifest, or CMake p
 
 ## Code Conventions & Common Patterns
 
+- Follow the KISS principle: implement the simplest design that satisfies the observable contract. Do not add generic machinery, configuration knobs, or accounting without a concrete present need; prefer plain sizes, counts, and direct logic.
 - C++23; `namespace atl` with nested namespaces such as `atl::gpu` and `atl::component`.
 - Use PascalCase types, camelCase functions, and trailing `_` for private members where the surrounding type does. Prefer `constexpr` for constants and designated initializers for aggregates.
 - `.clang-format` requires 2-space indentation, Allman braces, left-aligned pointers, sorted include blocks, and a 120-column limit.

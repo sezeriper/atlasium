@@ -152,7 +152,7 @@ void TileManager::logStreamerStats(TimePoint now)
   constexpr double MEBIBYTE = 1024.0 * 1024.0;
   SDL_Log(
     "TileStreamer: submitted=%llu loaded=%llu failures=%llu queue_drops=%llu stale=%llu upload_failures=%llu "
-    "outstanding=%zu resident=%zu texture_mib=%.1f decoded_queue_mib=%.1f",
+    "outstanding=%zu resident=%zu texture_mib=%.1f",
     static_cast<unsigned long long>(stats.submitted),
     static_cast<unsigned long long>(stats.loaded),
     static_cast<unsigned long long>(stats.failures),
@@ -161,8 +161,7 @@ void TileManager::logStreamerStats(TimePoint now)
     static_cast<unsigned long long>(stats.uploadFailures),
     stats.outstanding,
     stats.resident,
-    static_cast<double>(stats.textureBytes) / MEBIBYTE,
-    static_cast<double>(stats.decodedQueueBytes) / MEBIBYTE);
+    static_cast<double>(stats.textureBytes) / MEBIBYTE);
   SDL_Log(
     "Tiles network: requests=%llu bytes=%.1f MiB cacheWrites=%llu cacheHits=%llu notFound=%llu",
     static_cast<unsigned long long>(stats.networkRequests),
