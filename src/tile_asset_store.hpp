@@ -101,7 +101,7 @@ public:
       record.texture = {};
       record.lastUsedFrame = 0;
       record.retryAt = 0;
-      record.metadataOrder = nextMetadataOrder();
+      record.metadataOrder = advanceCursor(metadataCursor_);
     }
     return true;
   }
@@ -131,17 +131,19 @@ public:
 
 private:
   struct Record
-  {
-    TileAssetState state = TileAssetState::Missing;
-    std::uint64_t generation = 0;
-    TimePoint retryAt = 0;
-    gpu::TextureHandle texture{};
-    std::uint64_t lastUsedFrame = 0;
-    std::uint64_t metadataOrder = 0;
-  };
+{
+  TileAssetState state = TileAssetState::Missing;
+  std::uint64_t generation = 0;
+  TimePoint retryAt = 0;
+  gpu::TextureHandle texture{};
+  std::uint64_t lastUsedFrame = 0;
+  std::uint64_t metadataOrder = 0;
+};
 
-  std::uint64_t nextGeneration();
-  std::uint64_t nextMetadataOrder();
+  static bool requestable(const Record& record, TimePoint now);
+  static std::uint64_t advanceCursor(std::uint64_t& cursor);
+  const Record* findInFlight(NodeCoords coords, std::uint64_t generation) const;
+  Record* findInFlight(NodeCoords coords, std::uint64_t generation);
 
   std::unordered_map<NodeCoords, Record, NodeCoordsHasher> records_;
   std::uint64_t generationCursor_ = 0;

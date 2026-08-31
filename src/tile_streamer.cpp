@@ -52,7 +52,12 @@ void TileStreamer::stop()
 void TileStreamer::drainResults(std::uint64_t frame, TimePoint now)
 {
   assert(allocator_ != nullptr);
+  drainFetchResults(now);
+  drainDecodeResults(frame, now);
+}
 
+void TileStreamer::drainFetchResults(TimePoint now)
+{
   // Fetch stage: pull fetch results, forward them to the decode pool.
   for (std::size_t i = 0; i < MAX_FETCH_RESULTS_PER_FRAME; ++i)
   {
@@ -79,7 +84,10 @@ void TileStreamer::drainResults(std::uint64_t frame, TimePoint now)
       ++queueDrops_;
     }
   }
+}
 
+void TileStreamer::drainDecodeResults(std::uint64_t frame, TimePoint now)
+{
   std::size_t uploadBytes = 0;
   if (deferredResult_.has_value())
   {
@@ -91,7 +99,7 @@ void TileStreamer::drainResults(std::uint64_t frame, TimePoint now)
 
     TileLoadResult result = std::move(*deferredResult_);
     deferredResult_.reset();
-    if (!processResult(std::move(result), frame, now))
+    if (processResult(std::move(result), frame, now) == ProcessOutcome::Deferred)
     {
       return;
     }
@@ -113,7 +121,7 @@ void TileStreamer::drainResults(std::uint64_t frame, TimePoint now)
       break;
     }
 
-    if (!processResult(std::move(*result), frame, now))
+    if (processResult(std::move(*result), frame, now) == ProcessOutcome::Deferred)
     {
       break;
     }
@@ -121,10 +129,9 @@ void TileStreamer::drainResults(std::uint64_t frame, TimePoint now)
   }
 }
 
-void TileStreamer::submit(std::span<const TileRequest> requests, std::uint64_t frame, TimePoint now)
+void TileStreamer::submit(std::span<const TileRequest> requests, TimePoint now)
 {
   assert(allocator_ != nullptr);
-  static_cast<void>(frame);
 
   for (const TileRequest& request : requests)
   {
@@ -166,19 +173,19 @@ TileStreamerStats TileStreamer::stats() const
   };
 }
 
-bool TileStreamer::processResult(TileLoadResult&& result, std::uint64_t frame, TimePoint now)
+TileStreamer::ProcessOutcome TileStreamer::processResult(TileLoadResult&& result, std::uint64_t frame, TimePoint now)
 {
   if (!assets_.acceptsResult(result.coords, result.generation))
   {
     ++staleResults_;
-    return true;
+    return ProcessOutcome::Consumed;
   }
 
   if (!result.ok())
   {
-    assets_.markFailed(result.coords, result.generation, retryAt(now));
+    assets_.markFailed(result.coords, result.generation, retryAtFor(TileFetchError::Network, now));
     ++failures_;
-    return true;
+    return ProcessOutcome::Consumed;
   }
 
   const std::uint64_t protectedSinceFrame = frame > 0 ? frame - 1 : 0;
@@ -189,32 +196,35 @@ bool TileStreamer::processResult(TileLoadResult&& result, std::uint64_t frame, T
         [this](gpu::TextureHandle texture) { releaseTexture(texture); }))
   {
     deferredResult_ = std::move(result);
-    return false;
+    return ProcessOutcome::Deferred;
   }
 
   gpu::TextureHandle texture = allocator_->createTexture(TILE_PIXEL_WIDTH, TILE_PIXEL_HEIGHT);
   if (texture.texture == nullptr)
   {
-    assets_.markFailed(result.coords, result.generation, retryAt(now));
-    ++failures_;
-    ++uploadFailures_;
-    return true;
+    noteUploadFailure(result.coords, result.generation, now);
+    return ProcessOutcome::Consumed;
   }
 
   std::span<std::byte> destination = allocator_->allocateTexture(texture);
   if (destination.size() != TILE_RGBA_BYTES)
   {
     releaseTexture(texture);
-    assets_.markFailed(result.coords, result.generation, retryAt(now));
-    ++failures_;
-    ++uploadFailures_;
-    return true;
+    noteUploadFailure(result.coords, result.generation, now);
+    return ProcessOutcome::Consumed;
   }
 
   std::memcpy(destination.data(), result.rgba.data(), TILE_RGBA_BYTES);
   assets_.makeResident(result.coords, result.generation, texture, frame);
   ++loaded_;
-  return true;
+  return ProcessOutcome::Consumed;
+}
+
+void TileStreamer::noteUploadFailure(NodeCoords coords, std::uint64_t generation, TimePoint now)
+{
+  assets_.markFailed(coords, generation, retryAtFor(TileFetchError::Network, now));
+  ++failures_;
+  ++uploadFailures_;
 }
 
 void TileStreamer::releaseTexture(gpu::TextureHandle texture)
@@ -222,8 +232,6 @@ void TileStreamer::releaseTexture(gpu::TextureHandle texture)
   assert(texture.texture != nullptr);
   allocator_->releaseTexture(texture.texture);
 }
-
-TimePoint TileStreamer::retryAt(TimePoint now) const { return retryAtFor(TileFetchError::Network, now); }
 
 TimePoint TileStreamer::retryAtFor(TileFetchError error, TimePoint now) const
 {

@@ -72,7 +72,7 @@ void TileManager::update(const Camera& camera, TimePoint now)
     streamer_.touch(plannedTile.textureSource, frame_);
   }
 
-  streamer_.submit(plan.requests, frame_, now);
+  streamer_.submit(plan.requests, now);
   allocator_->upload();
   logStreamerStats(now);
 }

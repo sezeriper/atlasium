@@ -47,13 +47,21 @@ public:
   const gpu::TextureHandle* texture(NodeCoords coords) const { return assets_.texture(coords); }
   void touch(NodeCoords coords, std::uint64_t frame) { assets_.touch(coords, frame); }
   void drainResults(std::uint64_t frame, TimePoint now);
-  void submit(std::span<const TileRequest> requests, std::uint64_t frame, TimePoint now);
+  void submit(std::span<const TileRequest> requests, TimePoint now);
   TileStreamerStats stats() const;
 
 private:
-  bool processResult(TileLoadResult&& result, std::uint64_t frame, TimePoint now);
+  enum class ProcessOutcome : std::uint8_t
+  {
+    Consumed, // result fully handled (uploaded, failed, or stale)
+    Deferred, // eviction could not free the byte budget; result moved back into deferredResult_
+  };
+
+  void drainFetchResults(TimePoint now);
+  void drainDecodeResults(std::uint64_t frame, TimePoint now);
+  ProcessOutcome processResult(TileLoadResult&& result, std::uint64_t frame, TimePoint now);
+  void noteUploadFailure(NodeCoords coords, std::uint64_t generation, TimePoint now);
   void releaseTexture(gpu::TextureHandle texture);
-  TimePoint retryAt(TimePoint now) const;
   TimePoint retryAtFor(TileFetchError error, TimePoint now) const;
 
   gpu::Allocator* allocator_ = nullptr;

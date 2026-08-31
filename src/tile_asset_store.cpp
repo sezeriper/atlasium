@@ -12,31 +12,22 @@ bool TileAssetStore::isResident(NodeCoords coords) const
 bool TileAssetStore::canRequest(NodeCoords coords, TimePoint now) const
 {
   const auto it = records_.find(coords);
-  if (it == records_.end())
-  {
-    return true;
-  }
-
-  const Record& record = it->second;
-  return record.state == TileAssetState::Missing ||
-         (record.state == TileAssetState::CoolingDown && now >= record.retryAt);
+  return it == records_.end() || requestable(it->second, now);
 }
 
 std::optional<std::uint64_t> TileAssetStore::beginRequest(NodeCoords coords, TimePoint now)
 {
   auto [it, _] = records_.try_emplace(coords);
   Record& record = it->second;
-  if (
-    record.state == TileAssetState::InFlight || record.state == TileAssetState::Resident ||
-    (record.state == TileAssetState::CoolingDown && now < record.retryAt))
+  if (!requestable(record, now))
   {
     return std::nullopt;
   }
 
   record.state = TileAssetState::InFlight;
-  record.generation = nextGeneration();
+  record.generation = advanceCursor(generationCursor_);
   record.retryAt = 0;
-  record.metadataOrder = nextMetadataOrder();
+  record.metadataOrder = advanceCursor(metadataCursor_);
   ++inFlightCount_;
   trimMetadata(now);
   return record.generation;
@@ -44,55 +35,51 @@ std::optional<std::uint64_t> TileAssetStore::beginRequest(NodeCoords coords, Tim
 
 void TileAssetStore::cancelRequest(NodeCoords coords, std::uint64_t generation)
 {
-  const auto it = records_.find(coords);
-  if (it == records_.end() || it->second.state != TileAssetState::InFlight || it->second.generation != generation)
+  Record* record = findInFlight(coords, generation);
+  if (record == nullptr)
   {
     return;
   }
 
-  Record& record = it->second;
-  record.state = TileAssetState::Missing;
-  record.retryAt = 0;
-  record.metadataOrder = nextMetadataOrder();
+  record->state = TileAssetState::Missing;
+  record->retryAt = 0;
+  record->metadataOrder = advanceCursor(metadataCursor_);
   --inFlightCount_;
 }
 
 bool TileAssetStore::acceptsResult(NodeCoords coords, std::uint64_t generation) const
 {
-  const auto it = records_.find(coords);
-  return it != records_.end() && it->second.state == TileAssetState::InFlight && it->second.generation == generation;
+  return findInFlight(coords, generation) != nullptr;
 }
 
 void TileAssetStore::markFailed(NodeCoords coords, std::uint64_t generation, TimePoint retryAt)
 {
-  const auto it = records_.find(coords);
-  if (it == records_.end() || it->second.state != TileAssetState::InFlight || it->second.generation != generation)
+  Record* record = findInFlight(coords, generation);
+  if (record == nullptr)
   {
     return;
   }
 
-  Record& record = it->second;
-  record.state = TileAssetState::CoolingDown;
-  record.retryAt = retryAt;
-  record.metadataOrder = nextMetadataOrder();
+  record->state = TileAssetState::CoolingDown;
+  record->retryAt = retryAt;
+  record->metadataOrder = advanceCursor(metadataCursor_);
   --inFlightCount_;
 }
 
 void TileAssetStore::makeResident(
   NodeCoords coords, std::uint64_t generation, gpu::TextureHandle texture, std::uint64_t frame)
 {
-  const auto it = records_.find(coords);
-  if (it == records_.end() || it->second.state != TileAssetState::InFlight || it->second.generation != generation)
+  Record* record = findInFlight(coords, generation);
+  if (record == nullptr)
   {
     return;
   }
 
-  Record& record = it->second;
-  record.state = TileAssetState::Resident;
-  record.retryAt = 0;
-  record.texture = texture;
-  record.lastUsedFrame = frame;
-  record.metadataOrder = nextMetadataOrder();
+  record->state = TileAssetState::Resident;
+  record->retryAt = 0;
+  record->texture = texture;
+  record->lastUsedFrame = frame;
+  record->metadataOrder = advanceCursor(metadataCursor_);
   --inFlightCount_;
   ++residentCount_;
   residentBytes_ += texture.size;
@@ -114,7 +101,7 @@ void TileAssetStore::touch(NodeCoords coords, std::uint64_t frame)
   if (it != records_.end() && it->second.state == TileAssetState::Resident)
   {
     it->second.lastUsedFrame = frame;
-    it->second.metadataOrder = nextMetadataOrder();
+    it->second.metadataOrder = advanceCursor(metadataCursor_);
   }
 }
 
@@ -140,8 +127,7 @@ void TileAssetStore::trimMetadata(TimePoint now)
   candidates.reserve(records_.size() - MAX_METADATA_RECORDS);
   for (const auto& [coords, record] : records_)
   {
-    if (
-      record.state == TileAssetState::Missing || (record.state == TileAssetState::CoolingDown && now >= record.retryAt))
+    if (requestable(record, now))
     {
       candidates.push_back({coords, record.metadataOrder});
     }
@@ -158,22 +144,34 @@ void TileAssetStore::trimMetadata(TimePoint now)
   }
 }
 
-std::uint64_t TileAssetStore::nextGeneration()
+bool TileAssetStore::requestable(const Record& record, TimePoint now)
 {
-  if (++generationCursor_ == 0)
-  {
-    ++generationCursor_;
-  }
-  return generationCursor_;
+  return record.state == TileAssetState::Missing ||
+         (record.state == TileAssetState::CoolingDown && now >= record.retryAt);
 }
 
-std::uint64_t TileAssetStore::nextMetadataOrder()
+std::uint64_t TileAssetStore::advanceCursor(std::uint64_t& cursor)
 {
-  if (++metadataCursor_ == 0)
+  if (++cursor == 0)
   {
-    ++metadataCursor_;
+    ++cursor;
   }
-  return metadataCursor_;
+  return cursor;
+}
+
+const TileAssetStore::Record* TileAssetStore::findInFlight(NodeCoords coords, std::uint64_t generation) const
+{
+  const auto it = records_.find(coords);
+  if (it == records_.end() || it->second.state != TileAssetState::InFlight || it->second.generation != generation)
+  {
+    return nullptr;
+  }
+  return &it->second;
+}
+
+TileAssetStore::Record* TileAssetStore::findInFlight(NodeCoords coords, std::uint64_t generation)
+{
+  return const_cast<Record*>(static_cast<const TileAssetStore&>(*this).findInFlight(coords, generation));
 }
 
 } // namespace atl
