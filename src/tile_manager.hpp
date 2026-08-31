@@ -28,6 +28,13 @@ struct GeometryEntry
   std::optional<NodeCoords> heightSource; // elevation source baked into the vertices; rebuild when it changes
 };
 
+// Deepest resident ancestor-or-self of `source` carrying real elevation data. Zero-filled (no-data)
+// heightfields are skipped: a 404 is a terminal known-missing record at the leaf, but its ancestors
+// still carry true terrain heights — baking the leaf from zeros sinks it below real-height neighbors.
+// Returns nullopt when no real data exists anywhere up the chain (fully uncovered region).
+std::optional<NodeCoords> resolveElevationSource(
+  const TileAssetStore<HeightfieldTile>& assets, const NodeCoords& source);
+
 class TileManager
 {
 public:

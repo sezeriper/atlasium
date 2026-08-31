@@ -8,12 +8,28 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <cassert>
 #include <cstring>
 #include <unordered_map>
 
 namespace atl
 {
+
+std::optional<NodeCoords> resolveElevationSource(
+  const TileAssetStore<HeightfieldTile>& assets, const NodeCoords& source)
+{
+  for (std::uint32_t level = source.level; level > 0; --level)
+  {
+    const NodeCoords candidate{level, source.x >> (source.level - level), source.y >> (source.level - level)};
+    const HeightfieldTile* field = assets.payload(candidate);
+    if (field != nullptr && !field->noData)
+    {
+      return candidate;
+    }
+  }
+  return std::nullopt;
+}
 
 void TileManager::init(
   entt::registry* registry, gpu::Allocator* allocator, TileFetchConfig fetchConfig,
@@ -61,8 +77,20 @@ void TileManager::update(const Camera& camera, TimePoint now)
   for (const PlannedTile& plannedTile : plan.visibleTiles)
   {
     const auto heightEntry = heightSources.find(plannedTile.geometry);
-    const NodeCoords* heightSource = heightEntry != heightSources.end() ? &heightEntry->second : nullptr;
-    const entt::entity entity = ensureGeometry(plannedTile.geometry, now, heightSource);
+    std::optional<NodeCoords> heightSource;
+    if (heightEntry != heightSources.end())
+    {
+      // Touch the planned source regardless of resolution: no-data markers are terminal known-missing
+      // records that must stay resident so they are not re-fetched on every LRU cycle.
+      elevationStreamer_.touch(heightEntry->second, frame_);
+      heightSource = resolveElevationSource(elevationStreamer_.assets(), heightEntry->second);
+      if (heightSource.has_value() && *heightSource != heightEntry->second)
+      {
+        elevationStreamer_.touch(*heightSource, frame_);
+      }
+    }
+    const NodeCoords* usedHeightSource = heightSource.has_value() ? &*heightSource : nullptr;
+    const entt::entity entity = ensureGeometry(plannedTile.geometry, now, usedHeightSource);
     if (entity == entt::null)
     {
       SDL_LogError(
@@ -88,10 +116,6 @@ void TileManager::update(const Camera& camera, TimePoint now)
       entity, calculateTileUVTransform(plannedTile.geometry, plannedTile.textureSource));
     registry_->emplace<component::Visible>(entity);
     streamer_.touch(plannedTile.textureSource, frame_);
-    if (heightSource != nullptr)
-    {
-      elevationStreamer_.touch(*heightSource, frame_);
-    }
   }
 
   streamer_.submit(plan.requests, now);
@@ -125,17 +149,23 @@ entt::entity TileManager::ensureGeometry(NodeCoords coords, TimePoint now, const
 
   std::span<gpu::Vertex> vertices(reinterpret_cast<gpu::Vertex*>(vertexBufferMemory.data()), NUM_VERTICES_PER_TILE);
   const ECEFCoords tileCenter = tileToECEF(coords.level, coords.x + 0.5, coords.y + 0.5);
+  // Cesium HeightmapTerrainData: skirt = min(4 * levelMaxError, 1000 m), with levelMaxError being the
+  // same synthesized one-texel geometricError the LOD selector refines on. Added to every tile,
+  // flat fallbacks included — the flat-vs-terrain LOD boundary is exactly where cracks appear.
+  const double skirtHeight = std::min(
+    4.0 * tileGeometricError(generateBoundingSphereLoose(coords.level, coords.x, coords.y).radius),
+    MAX_SKIRT_HEIGHT_METERS);
   if (heightSource != nullptr)
   {
     assert(elevationStreamer_.assets().isResident(*heightSource));
     const HeightfieldTile* field = elevationStreamer_.heightfield(*heightSource);
     assert(field != nullptr);
     const HeightfieldSampler sampler = {field, calculateTileUVTransform(coords, *heightSource)};
-    generateTileVertices(coords, tileCenter, vertices, &sampler);
+    generateTileVertices(coords, tileCenter, vertices, &sampler, skirtHeight);
   }
   else
   {
-    generateTileVertices(coords, tileCenter, vertices, nullptr);
+    generateTileVertices(coords, tileCenter, vertices, nullptr, skirtHeight);
   }
 
   const entt::entity entity = registry_->create();
@@ -144,6 +174,9 @@ entt::entity TileManager::ensureGeometry(NodeCoords coords, TimePoint now, const
   registry_->emplace<component::Texture>(entity, nullptr);
   registry_->emplace<component::UVTransform>(entity);
 
+  // Bounding sphere and horizon-culling point iterate the full span including skirts: the outward
+  // offset (1e-5 of the tile extent) and drop only enlarge the sphere, so culling stays
+  // conservative. Cesium excludes skirts from its OBB; accepted difference.
   const BoundingSphere boundingSphere = generateTileBoundingSphere(vertices, tileCenter);
   const glm::dvec3 horizonCullingPoint = generateHorizonCullingPoint(vertices, tileCenter, boundingSphere);
   registry_->emplace<component::BoundingSphere>(entity, boundingSphere);

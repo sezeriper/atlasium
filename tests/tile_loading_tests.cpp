@@ -967,16 +967,16 @@ void testTileDisplacement()
   const ECEFCoords tileCenter = tileToECEF(tile.level, tile.x + 0.5, tile.y + 0.5);
   std::vector<gpu::Vertex> flat(NUM_VERTICES_PER_TILE);
   std::vector<gpu::Vertex> displaced(NUM_VERTICES_PER_TILE);
-  generateTileVertices(tile, tileCenter, flat, nullptr);
+  generateTileVertices(tile, tileCenter, flat, nullptr, 0.0);
 
   HeightfieldTile field;
   field.heights.assign(HEIGHTFIELD_VALUE_COUNT, 1000.0f);
   const HeightfieldSampler sampler{&field, calculateTileUVTransform(tile, tile)};
-  generateTileVertices(tile, tileCenter, displaced, &sampler);
+  generateTileVertices(tile, tileCenter, displaced, &sampler, 0.0);
 
   float maxAlongError = 0.0f;
   float maxPerpError = 0.0f;
-  for (std::size_t i = 0; i < NUM_VERTICES_PER_TILE; ++i)
+  for (std::size_t i = 0; i < GRID_VERTEX_COUNT; ++i)
   {
     const glm::vec3 delta = displaced[i].position - flat[i].position;
     const glm::vec3 normal = displaced[i].normal; // unit geodetic normal
@@ -988,8 +988,9 @@ void testTileDisplacement()
   expect(maxAlongError <= 2.0f, "constant 1000 m heightfield displaces vertices 1000 m");
   expect(maxPerpError <= 2.0f, "displacement has no tangential component");
 
-  const BoundingSphere flatSphere = generateTileBoundingSphere(flat, tileCenter);
-  const BoundingSphere displacedSphere = generateTileBoundingSphere(displaced, tileCenter);
+  const BoundingSphere flatSphere = generateTileBoundingSphere(std::span(flat.data(), GRID_VERTEX_COUNT), tileCenter);
+  const BoundingSphere displacedSphere =
+    generateTileBoundingSphere(std::span(displaced.data(), GRID_VERTEX_COUNT), tileCenter);
   const glm::dvec3 centerDelta = displacedSphere.position - flatSphere.position;
   const double centerDistance = glm::length(centerDelta);
   const glm::dvec3 centerNormal = glm::normalize(
@@ -1002,6 +1003,115 @@ void testTileDisplacement()
   expect(
     centerDistance > 500.0 && centerDistance < 950.0 && glm::dot(glm::normalize(centerDelta), centerNormal) > 0.90,
     "displaced bounding sphere moves outward with the terrain");
+}
+
+void testTileSkirt()
+{
+  expect(
+    NUM_VERTICES_PER_TILE == GRID_VERTEX_COUNT + 4 * (GRID_RESOLUTION + 1) &&
+      TILE_NUM_INDICES == TILE_NUM_GRID_INDICES + (SKIRT_VERTEX_COUNT - 4) * 6,
+    "skirt constants keep 357 vertices and 1920 indices per tile");
+
+  const NodeCoords tile = node(1, 0, 0);
+  const ECEFCoords tileCenter = tileToECEF(tile.level, tile.x + 0.5, tile.y + 0.5);
+  HeightfieldTile field;
+  field.heights.assign(HEIGHTFIELD_VALUE_COUNT, 1000.0f);
+  const HeightfieldSampler sampler{&field, calculateTileUVTransform(tile, tile)};
+
+  // The skirtHeight 0 call supplies the parent grid reference; the 50 m call must leave the grid
+  // vertices bit-identical and append the skirt ring.
+  std::vector<gpu::Vertex> flat(NUM_VERTICES_PER_TILE);
+  std::vector<gpu::Vertex> skirted(NUM_VERTICES_PER_TILE);
+  generateTileVertices(tile, tileCenter, flat, &sampler, 0.0);
+  generateTileVertices(tile, tileCenter, skirted, &sampler, 50.0);
+
+  bool gridIdentical = true;
+  for (std::size_t i = 0; i < GRID_VERTEX_COUNT; ++i)
+  {
+    gridIdentical = gridIdentical && flat[i].position == skirted[i].position &&
+      flat[i].normal == skirted[i].normal && flat[i].uv == skirted[i].uv;
+  }
+  expect(gridIdentical, "skirt emission writes the grid vertices unchanged");
+
+  // West edge, k = 0: skirt index 289 duplicates grid vertex 272 (south-west corner). The west
+  // walk runs south→north, so the parent of skirt vertex 290 is grid vertex 255.
+  const gpu::Vertex& gridVertex = flat[272];
+  const gpu::Vertex& skirtVertex = skirted[289];
+  const glm::vec3 offset = skirtVertex.position - gridVertex.position;
+  const glm::vec3 gridNormal = gridVertex.normal; // unit geodetic normal; displacement-test convention
+  expect(
+    std::abs(glm::dot(offset, gridNormal) + 50.0f) <= 2.0f,
+    "skirt duplicate drops 50 m below its grid edge vertex");
+  const glm::vec3 tangential = offset - glm::dot(offset, gridNormal) * gridNormal;
+  const float tangentialLength = glm::length(tangential);
+  // Level-1 tiles span π radians; 1e-5 of the arc at the equator ≈ 200 m (measured 2026-08: 200.4 m).
+  expect(
+    tangentialLength > 0.0f && tangentialLength < 250.0f,
+    "skirt duplicate offsets outward 1e-5 of the tile extent");
+  // Outward is west at this edge: the neighbor grid vertex (16,1) lies east of (16,0).
+  const glm::vec3 eastward = flat[273].position - gridVertex.position;
+  expect(glm::dot(tangential, eastward) < 0.0f, "west-edge skirt offsets west, out of the tile");
+  expect(skirtVertex.uv == gridVertex.uv, "skirt duplicate keeps the parent grid vertex UVs");
+
+  std::vector<gpu::Index> indexData(TILE_NUM_INDICES);
+  std::span<gpu::Index> indices(indexData);
+  generateTileIndices(indices);
+  expect(
+    std::all_of(
+      indexData.begin(), indexData.end(), [](gpu::Index i) { return i < NUM_VERTICES_PER_TILE; }),
+    "all skirt indices reference existing vertices");
+  expect(
+    indexData[1536] == 272 && indexData[1537] == 255 && indexData[1538] == 289 && indexData[1539] == 289 &&
+      indexData[1540] == 255 && indexData[1541] == 290,
+    "west skirt strip matches the Cesium addSkirtIndices walk");
+  // Winding: the first west triangle (272, 255, 289) must face outward. Its normal tilts off the
+  // outward drop plane by the offset/drop ratio at level 1 (200 m vs 50 m); measured
+  // dot(normal, tangential) ≈ 0.24 (2026-08). Half that is still far from back-facing.
+  const glm::vec3 triNormal = glm::cross(skirted[255].position - skirted[272].position, offset);
+  expect(
+    glm::dot(glm::normalize(triNormal), glm::normalize(tangential)) > 0.12f,
+    "west skirt triangle faces outward from the tile");
+}
+
+void testElevationSourceResolution()
+{
+  TileAssetStore<HeightfieldTile> assets;
+
+  HeightfieldTile real;
+  real.heights.assign(HEIGHTFIELD_VALUE_COUNT, 1.0f);
+  const auto makeReal = [&assets, &real](const NodeCoords& coords) {
+    const auto generation = assets.beginRequest(coords, 0);
+    expect(generation.has_value(), "resolution test begins a request");
+    assets.makeResident(coords, *generation, real, 1);
+  };
+  const auto makeZero = [&assets](const NodeCoords& coords) {
+    const auto generation = assets.beginRequest(coords, 0);
+    expect(generation.has_value(), "resolution test begins a zero request");
+    assets.makeResident(coords, *generation, makeZeroHeightfield(), 1);
+  };
+
+  // Real data at the leaf: used directly.
+  const NodeCoords leaf = node(3, 1, 1);
+  makeReal(leaf);
+  expect(resolveElevationSource(assets, leaf) == leaf, "real leaf elevation is used directly");
+
+  // No-data leaf: 0 m must not be baked from the zero-filled record; the deepest real ancestor wins.
+  const NodeCoords missingLeaf = node(3, 2, 2);
+  makeZero(missingLeaf);
+  makeReal(node(2, 1, 1));
+  makeReal(node(1, 0, 0));
+  expect(
+    resolveElevationSource(assets, missingLeaf) == node(2, 1, 1),
+    "no-data leaf resolves up to the deepest real ancestor");
+
+  // A fully no-data chain carries no source: flat fallback mesh.
+  const NodeCoords allZeroLeaf = node(3, 6, 6);
+  makeZero(allZeroLeaf);
+  makeZero(node(2, 3, 3));
+  makeZero(node(1, 1, 1));
+  expect(
+    !resolveElevationSource(assets, allZeroLeaf).has_value(),
+    "fully no-data chain resolves to no elevation source");
 }
 
 void testElevationStreamer()
@@ -1245,6 +1355,8 @@ int main()
   testLodSse();
   testTerrarium();
   testTileDisplacement();
+  testTileSkirt();
+  testElevationSourceResolution();
   testElevationStreamer();
   testDecodePool();
   testMapboxUrl();

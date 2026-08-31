@@ -67,8 +67,7 @@ std::vector<NodeCoords> TileLodSelector::selectVisibleLeaves(const Camera& camer
       // TileBoundingSphere.distanceToCamera: distance to the nearest point of the sphere; 0 = inside → hard refine.
       const double distance =
         glm::max(0.0, glm::distance(cameraPosition, boundingSphere.position) - boundingSphere.radius);
-      // Synthesized geometricError: one data texel of this tile (edge = center-to-corner * √2, 256 texels/edge).
-      const double geometricError = boundingSphere.radius * SQRT_2 / static_cast<double>(TILE_PIXEL_WIDTH);
+      const double geometricError = tileGeometricError(boundingSphere.radius);
       return computeScreenSpaceError(geometricError, distance, camera) > MAX_SCREEN_SPACE_ERROR_PX;
     });
 

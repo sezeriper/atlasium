@@ -5,6 +5,7 @@
 #include "math.hpp"
 #include "terrarium.hpp"
 
+#include <array>
 #include <span>
 #include <vector>
 
@@ -14,15 +15,27 @@ namespace atl
 /**
  * Generates a vertices for a given tile coordinate.
  * Calculates a grid of vertices with positions calculated based on the tile's location on the globe.
- * Writes the vertices to the provided span, which should have a size of (GRID_RESOLUTION + 1) * (GRID_RESOLUTION + 1)
- * to accommodate the grid.
+ * Writes the vertices to the provided span, which should have a size of NUM_VERTICES_PER_TILE to
+ * accommodate the grid and, when skirtHeight > 0, the skirt ring of edge duplicates.
  */
 constexpr gpu::Index GRID_RESOLUTION = 16;
-constexpr std::size_t NUM_VERTICES_PER_TILE = (GRID_RESOLUTION + 1) * (GRID_RESOLUTION + 1);
+constexpr std::size_t GRID_VERTEX_COUNT = (GRID_RESOLUTION + 1) * (GRID_RESOLUTION + 1); // 289
+constexpr std::size_t SKIRT_VERTEX_COUNT = 4 * (GRID_RESOLUTION + 1);                    // 68
+constexpr std::size_t NUM_VERTICES_PER_TILE = GRID_VERTEX_COUNT + SKIRT_VERTEX_COUNT;   // 357
+constexpr std::size_t TILE_NUM_GRID_INDICES = GRID_RESOLUTION * GRID_RESOLUTION * 6;    // 1536
+constexpr std::size_t TILE_NUM_INDICES = TILE_NUM_GRID_INDICES + (SKIRT_VERTEX_COUNT - 4) * 6; // 1920
 constexpr std::size_t VERTEX_BUFFER_SIZE_PER_TILE = NUM_VERTICES_PER_TILE * sizeof(gpu::Vertex);
+inline constexpr double MAX_SKIRT_HEIGHT_METERS = 1000.0;
+
+// Synthesized geometricError: one data texel of the tile (edge = center-to-corner * √2, 256 texels/edge).
+// Shared by LOD selection and skirt sizing so both use one error definition.
+constexpr double tileGeometricError(double radius)
+{
+  return radius * SQRT_2 / static_cast<double>(TILE_PIXEL_WIDTH);
+}
 static void generateTileVertices(
   const NodeCoords tile, const ECEFCoords tileCenter, std::span<gpu::Vertex> vertices,
-  const HeightfieldSampler* heightSampler)
+  const HeightfieldSampler* heightSampler, double skirtHeight)
 {
   const double coordx = static_cast<double>(tile.x);
   const double coordy = static_cast<double>(tile.y);
@@ -36,45 +49,103 @@ static void generateTileVertices(
   h = (h ^ (h >> 13)) * 1274126177U;
   glm::vec3 tileColor{((h >> 16) & 0xFF) / 255.0f, ((h >> 8) & 0xFF) / 255.0f, (h & 0xFF) / 255.0f};
 
+  // Tile surface angular extents; the skirt ring offsets each edge vertex outward by 1e-5 of the
+  // edge extent (Cesium's skirtOffsetPercentage).
+  const double lonWestRad = (coordx / n) * 2.0 * PI - PI;
+  const double lonEastRad = ((coordx + 1.0) / n) * 2.0 * PI - PI;
+  const double lonWidthRad = lonEastRad - lonWestRad;
+  const double latNorthRad = glm::atan(glm::sinh(PI * (1.0 - 2.0 * coordy / n)));
+  const double latSouthRad = glm::atan(glm::sinh(PI * (1.0 - 2.0 * (coordy + 1.0) / n)));
+  const double latHeightRad = latNorthRad - latSouthRad;
+
+  // Builds one displaced vertex: ellipsoidal point at (latRad, lonRad) lifted by heightMeters along
+  // the geodetic normal, relative to tileCenter. Shared by the grid loop and skirt emission.
+  const auto makeVertex = [&](double latRad, double lonRad, double heightMeters, float u, float v) -> gpu::Vertex
+  {
+    const double sin_lat = glm::sin(latRad);
+    const double cos_lat = glm::cos(latRad);
+    const double N = a / glm::sqrt(1.0 - e2 * sin_lat * sin_lat);
+    const double z = N * (1.0 - e2) * sin_lat;
+
+    const double x = N * cos_lat * glm::cos(lonRad);
+    const double y = N * cos_lat * glm::sin(lonRad);
+
+    const glm::dvec3 posDouble{x, y, z};
+    const glm::dvec3 normalDouble = glm::normalize(
+      glm::dvec3(
+        posDouble.x / SEMI_MAJOR_SQUARED, posDouble.y / SEMI_MAJOR_SQUARED, posDouble.z / SEMI_MINOR_SQUARED));
+    const glm::dvec3 displaced = posDouble + normalDouble * heightMeters;
+
+    return gpu::Vertex{
+      .position = glm::vec3(displaced - tileCenter),
+      .normal = glm::vec3(normalDouble),
+      .color = tileColor,
+      .uv = glm::vec2{u, v},
+    };
+  };
+
   for (gpu::Index i = 0; i <= GRID_RESOLUTION; ++i)
   {
     const double v = static_cast<double>(i) / GRID_RESOLUTION;
-    const double tile_y = coordy + v;
-
-    const double lat = glm::atan(glm::sinh(PI * (1.0 - 2.0 * tile_y / n)));
-    const double sin_lat = glm::sin(lat);
-    const double cos_lat = glm::cos(lat);
-    const double N = a / glm::sqrt(1.0 - e2 * sin_lat * sin_lat);
-    const double z = N * (1.0 - e2) * sin_lat;
+    const double lat = glm::atan(glm::sinh(PI * (1.0 - 2.0 * (coordy + v) / n)));
 
     for (gpu::Index j = 0; j <= GRID_RESOLUTION; ++j)
     {
       const double u = static_cast<double>(j) / GRID_RESOLUTION;
-      const double tile_x = coordx + u;
-
-      const double lon = (tile_x / n) * 2.0 * PI - PI;
-      const double x = N * cos_lat * glm::cos(lon);
-      const double y = N * cos_lat * glm::sin(lon);
-
-      const glm::dvec3 posDouble{x, y, z};
-      const glm::dvec3 normalDouble = glm::normalize(
-        glm::dvec3(
-          posDouble.x / SEMI_MAJOR_SQUARED, posDouble.y / SEMI_MAJOR_SQUARED, posDouble.z / SEMI_MINOR_SQUARED));
+      const double lon = ((coordx + u) / n) * 2.0 * PI - PI;
       const double height = heightSampler != nullptr
         ? static_cast<double>(heightSampler->sample(static_cast<float>(u), static_cast<float>(v)))
         : 0.0;
-      const glm::dvec3 displaced = posDouble + normalDouble * height;
+      vertices[i * (GRID_RESOLUTION + 1) + j] =
+        makeVertex(lat, lon, height, static_cast<float>(u), static_cast<float>(v));
+    }
+  }
 
-      const glm::vec3 position = glm::vec3(displaced - tileCenter);
-      const glm::vec3 normal = glm::vec3(normalDouble);
+  if (skirtHeight > 0.0)
+  {
+    // Skirt ring: duplicate each edge vertex, drop it by skirtHeight and offset it outward by 1e-5
+    // of the tile extent. Mirrors Cesium HeightmapTessellator's edge walk — west south→north,
+    // south east→west, east north→south, north west→east; each corner vertex gets one duplicate
+    // per adjacent edge. Paired with the addSkirtIndices walk in generateTileIndices.
+    constexpr double skirtOffsetPercentage = 1e-5;
+    const std::array<gpu::Index, 4> edgeBase = {
+      0, GRID_RESOLUTION + 1, 2 * (GRID_RESOLUTION + 1), 3 * (GRID_RESOLUTION + 1)};
+    for (gpu::Index edge = 0; edge < 4; ++edge)
+    {
+      for (gpu::Index k = 0; k <= GRID_RESOLUTION; ++k)
+      {
+        double u = 0.0;
+        double v = 0.0;
+        switch (edge)
+        {
+          case 0: // west, south → north
+            v = static_cast<double>(GRID_RESOLUTION - k) / GRID_RESOLUTION;
+            break;
+          case 1: // south, east → west
+            u = static_cast<double>(GRID_RESOLUTION - k) / GRID_RESOLUTION;
+            v = 1.0;
+            break;
+          case 2: // east, north → south
+            u = 1.0;
+            v = static_cast<double>(k) / GRID_RESOLUTION;
+            break;
+          default: // north, west → east
+            u = static_cast<double>(k) / GRID_RESOLUTION;
+            break;
+        }
 
-      const gpu::Vertex vertex{
-        .position = position,
-        .normal = normal,
-        .color = tileColor,
-        .uv = glm::vec2{static_cast<float>(u), static_cast<float>(v)},
-      };
-      vertices[i * (GRID_RESOLUTION + 1) + j] = vertex;
+        const double lat = glm::atan(glm::sinh(PI * (1.0 - 2.0 * (coordy + v) / n)));
+        const double lon = ((coordx + u) / n) * 2.0 * PI - PI;
+        const double lonOffset =
+          (edge == 0) ? -skirtOffsetPercentage * lonWidthRad : (edge == 2) ? skirtOffsetPercentage * lonWidthRad : 0.0;
+        const double latOffset =
+          (edge == 3) ? skirtOffsetPercentage * latHeightRad : (edge == 1) ? -skirtOffsetPercentage * latHeightRad : 0.0;
+        const double height = (heightSampler != nullptr
+            ? static_cast<double>(heightSampler->sample(static_cast<float>(u), static_cast<float>(v)))
+            : 0.0) - skirtHeight;
+        vertices[GRID_VERTEX_COUNT + edgeBase[edge] + k] =
+          makeVertex(lat + latOffset, lon + lonOffset, height, static_cast<float>(u), static_cast<float>(v));
+      }
     }
   }
 }
@@ -261,9 +332,8 @@ static glm::dvec3 generateHorizonCullingPointLoose(const BoundingSphere& boundin
 /**
  * Generates indices for a tile grid based on the specified resolution.
  * The indices define two triangles for each quad in the grid, which will be used for rendering the tile.
- * The provided span should have a size of GRID_RESOLUTION * GRID_RESOLUTION * 6 to accommodate all the indices.
+ * The provided span should have a size of TILE_NUM_INDICES to accommodate all the indices.
  */
-constexpr std::size_t TILE_NUM_INDICES = GRID_RESOLUTION * GRID_RESOLUTION * 6;
 constexpr std::size_t TILE_INDEX_BUFFER_SIZE = TILE_NUM_INDICES * sizeof(gpu::Index);
 static void generateTileIndices(std::span<gpu::Index>& indices)
 {
@@ -284,6 +354,38 @@ static void generateTileIndices(std::span<gpu::Index>& indices)
       indices[index++] = topRight;
       indices[index++] = bottomLeft;
       indices[index++] = bottomRight;
+    }
+  }
+
+  // Skirt strips: one quad per edge segment between the grid edge vertices and their skirt
+  // duplicates, in the edge order emitted by generateTileVertices. The walk, triangle pattern and
+  // winding mirror Cesium's TerrainProvider.addSkirtIndices (validated there against backface
+  // culling, and by the skirt test here): {prev, cur, sBase}, {sBase, cur, sBase+1}.
+  const std::array<gpu::Index, 4> edgeBase = {
+    0, GRID_RESOLUTION + 1, 2 * (GRID_RESOLUTION + 1), 3 * (GRID_RESOLUTION + 1)};
+  std::array<std::array<gpu::Index, GRID_RESOLUTION + 1>, 4> edgeIndex{};
+  for (gpu::Index k = 0; k <= GRID_RESOLUTION; ++k)
+  {
+    edgeIndex[0][k] = (GRID_RESOLUTION - k) * (GRID_RESOLUTION + 1); // west: south → north
+    edgeIndex[1][k] = (GRID_RESOLUTION + 1) * (GRID_RESOLUTION + 1) - 1 - k; // south: east → west
+    edgeIndex[2][k] = k * (GRID_RESOLUTION + 1) + GRID_RESOLUTION;   // east: north → south
+    edgeIndex[3][k] = k;                                             // north: west → east
+  }
+  std::size_t offset = TILE_NUM_GRID_INDICES;
+  for (gpu::Index edge = 0; edge < 4; ++edge)
+  {
+    const gpu::Index sBase = static_cast<gpu::Index>(GRID_VERTEX_COUNT + edgeBase[edge]); // 289, 306, 323, 340
+    gpu::Index prev = edgeIndex[edge][0];
+    for (gpu::Index k = 1; k <= GRID_RESOLUTION; ++k)
+    {
+      const gpu::Index cur = edgeIndex[edge][k];
+      indices[offset++] = prev;
+      indices[offset++] = cur;
+      indices[offset++] = sBase + k - 1;
+      indices[offset++] = sBase + k - 1;
+      indices[offset++] = cur;
+      indices[offset++] = sBase + k;
+      prev = cur;
     }
   }
 }
