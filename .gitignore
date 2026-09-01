@@ -8,3 +8,5 @@ imgui.ini
 content/tiles
 **/.venv
 **/outputs
+
+.pi

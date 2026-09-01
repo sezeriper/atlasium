@@ -357,7 +357,7 @@ void testLodSse()
     const GeoCoords geo{39.81, 30.53};
     Camera camera;
     camera.position = geoToECEF(geo, altitude);
-    camera.up = getSurfaceNormal(geo);
+    camera.up = geodeticNormal(glm::radians(geo.latitude), glm::radians(geo.longitude));
     camera.yaw = 0.0f;
     camera.pitch = glm::radians(-60.0f);
     camera.aspect = 16.0f / 9.0f;
@@ -1028,8 +1028,8 @@ void testTileSkirt()
   bool gridIdentical = true;
   for (std::size_t i = 0; i < GRID_VERTEX_COUNT; ++i)
   {
-    gridIdentical = gridIdentical && flat[i].position == skirted[i].position &&
-      flat[i].normal == skirted[i].normal && flat[i].uv == skirted[i].uv;
+    gridIdentical = gridIdentical && flat[i].position == skirted[i].position && flat[i].normal == skirted[i].normal &&
+                    flat[i].uv == skirted[i].uv;
   }
   expect(gridIdentical, "skirt emission writes the grid vertices unchanged");
 
@@ -1040,14 +1040,12 @@ void testTileSkirt()
   const glm::vec3 offset = skirtVertex.position - gridVertex.position;
   const glm::vec3 gridNormal = gridVertex.normal; // unit geodetic normal; displacement-test convention
   expect(
-    std::abs(glm::dot(offset, gridNormal) + 50.0f) <= 2.0f,
-    "skirt duplicate drops 50 m below its grid edge vertex");
+    std::abs(glm::dot(offset, gridNormal) + 50.0f) <= 2.0f, "skirt duplicate drops 50 m below its grid edge vertex");
   const glm::vec3 tangential = offset - glm::dot(offset, gridNormal) * gridNormal;
   const float tangentialLength = glm::length(tangential);
   // Level-1 tiles span π radians; 1e-5 of the arc at the equator ≈ 200 m (measured 2026-08: 200.4 m).
   expect(
-    tangentialLength > 0.0f && tangentialLength < 250.0f,
-    "skirt duplicate offsets outward 1e-5 of the tile extent");
+    tangentialLength > 0.0f && tangentialLength < 250.0f, "skirt duplicate offsets outward 1e-5 of the tile extent");
   // Outward is west at this edge: the neighbor grid vertex (16,1) lies east of (16,0).
   const glm::vec3 eastward = flat[273].position - gridVertex.position;
   expect(glm::dot(tangential, eastward) < 0.0f, "west-edge skirt offsets west, out of the tile");
@@ -1057,8 +1055,7 @@ void testTileSkirt()
   std::span<gpu::Index> indices(indexData);
   generateTileIndices(indices);
   expect(
-    std::all_of(
-      indexData.begin(), indexData.end(), [](gpu::Index i) { return i < NUM_VERTICES_PER_TILE; }),
+    std::all_of(indexData.begin(), indexData.end(), [](gpu::Index i) { return i < NUM_VERTICES_PER_TILE; }),
     "all skirt indices reference existing vertices");
   expect(
     indexData[1536] == 272 && indexData[1537] == 255 && indexData[1538] == 289 && indexData[1539] == 289 &&
@@ -1127,11 +1124,8 @@ void testTileNormals()
     "ramped normal tilts to match the displaced-surface slope");
   const glm::dvec3 tangential = rampedNormal - geodetic * glm::dot(rampedNormal, geodetic);
   const glm::dvec3 eastUnit = eastStep / run;
-  expect(
-    glm::dot(tangential, eastUnit) < -0.5 * glm::length(tangential),
-    "ramp rising east tilts the normal west");
+  expect(glm::dot(tangential, eastUnit) < -0.5 * glm::length(tangential), "ramp rising east tilts the normal west");
 }
-
 
 void testElevationSourceResolution()
 {
@@ -1139,7 +1133,8 @@ void testElevationSourceResolution()
 
   HeightfieldTile real;
   real.heights.assign(HEIGHTFIELD_VALUE_COUNT, 1.0f);
-  const auto makeReal = [&assets, &real](const NodeCoords& coords) {
+  const auto makeReal = [&assets, &real](const NodeCoords& coords)
+  {
     const auto generation = assets.beginRequest(coords, 0);
     expect(generation.has_value(), "resolution test begins a request");
     assets.makeResident(coords, *generation, real, 1);
@@ -1162,8 +1157,7 @@ void testElevationSourceResolution()
   // A fully absent chain (no resident records at all) carries no source: flat fallback mesh.
   const NodeCoords allAbsentLeaf = node(3, 6, 6);
   expect(
-    !resolveElevationSource(assets, allAbsentLeaf).has_value(),
-    "fully absent chain resolves to no elevation source");
+    !resolveElevationSource(assets, allAbsentLeaf).has_value(), "fully absent chain resolves to no elevation source");
 }
 
 void testElevationStreamer()
@@ -1289,9 +1283,8 @@ void testFlyby()
   camera.viewportHeight = 1080.0f;
   camera.near = 1.0f;
 
-  // Stress sweep: a serpentine across the whole downloaded fixture area
-  // (bbox from tools/azure_map_downloader/download_eskisehir.sh), with the
-  // camera facing the direction of travel. The LOD selector refines a tile while
+  // Stress sweep: a serpentine across the whole downloaded fixture area bbox,
+  // with the camera facing the direction of travel. The LOD selector refines a tile while
   // its Cesium-style screen-space error exceeds MAX_SCREEN_SPACE_ERROR_PX (32.0):
   // SSE = geometricError * viewportHeight / (distance * 2*tan(fov/2)), distance =
   // max(0, |cam - tileSphere.center| - radius). At 90 m altitude this descends to
@@ -1315,7 +1308,7 @@ void testFlyby()
   const auto setCamera = [&](const GeoCoords& geo, float yaw)
   {
     camera.position = geoToECEF(geo, 90.0);
-    camera.up = getSurfaceNormal(geo);
+    camera.up = geodeticNormal(glm::radians(geo.latitude), glm::radians(geo.longitude));
     camera.yaw = yaw;
     camera.pitch = glm::radians(-60.0f);
   };

@@ -6,8 +6,8 @@
 #include "terrarium.hpp"
 
 #include <array>
+#include <numbers>
 #include <span>
-#include <vector>
 
 namespace atl
 {
@@ -20,10 +20,10 @@ namespace atl
  * accommodate the grid and, when skirtHeight > 0, the skirt ring of edge duplicates.
  */
 constexpr gpu::Index GRID_RESOLUTION = 16;
-constexpr std::size_t GRID_VERTEX_COUNT = (GRID_RESOLUTION + 1) * (GRID_RESOLUTION + 1); // 289
-constexpr std::size_t SKIRT_VERTEX_COUNT = 4 * (GRID_RESOLUTION + 1);                    // 68
-constexpr std::size_t NUM_VERTICES_PER_TILE = GRID_VERTEX_COUNT + SKIRT_VERTEX_COUNT;   // 357
-constexpr std::size_t TILE_NUM_GRID_INDICES = GRID_RESOLUTION * GRID_RESOLUTION * 6;    // 1536
+constexpr std::size_t GRID_VERTEX_COUNT = (GRID_RESOLUTION + 1) * (GRID_RESOLUTION + 1);       // 289
+constexpr std::size_t SKIRT_VERTEX_COUNT = 4 * (GRID_RESOLUTION + 1);                          // 68
+constexpr std::size_t NUM_VERTICES_PER_TILE = GRID_VERTEX_COUNT + SKIRT_VERTEX_COUNT;          // 357
+constexpr std::size_t TILE_NUM_GRID_INDICES = GRID_RESOLUTION * GRID_RESOLUTION * 6;           // 1536
 constexpr std::size_t TILE_NUM_INDICES = TILE_NUM_GRID_INDICES + (SKIRT_VERTEX_COUNT - 4) * 6; // 1920
 constexpr std::size_t VERTEX_BUFFER_SIZE_PER_TILE = NUM_VERTICES_PER_TILE * sizeof(gpu::Vertex);
 inline constexpr double MAX_SKIRT_HEIGHT_METERS = 1000.0;
@@ -32,11 +32,14 @@ inline constexpr double MAX_SKIRT_HEIGHT_METERS = 1000.0;
 // Shared by LOD selection and skirt sizing so both use one error definition.
 constexpr double tileGeometricError(double radius)
 {
-  return radius * SQRT_2 / static_cast<double>(TILE_PIXEL_WIDTH);
+  return radius * std::numbers::sqrt2 / static_cast<double>(TILE_PIXEL_WIDTH);
 }
 inline void generateTileVertices(
-  const NodeCoords tile, const ECEFCoords tileCenter, std::span<gpu::Vertex> vertices,
-  const HeightfieldSampler* heightSampler, double skirtHeight)
+  const NodeCoords tile,
+  const ECEFCoords tileCenter,
+  std::span<gpu::Vertex> vertices,
+  const HeightfieldSampler* heightSampler,
+  double skirtHeight)
 {
   const double coordx = static_cast<double>(tile.x);
   const double coordy = static_cast<double>(tile.y);
@@ -70,8 +73,8 @@ inline void generateTileVertices(
       const double u = static_cast<double>(j) / GRID_RESOLUTION;
       const double lon = ((coordx + u) / n) * 2.0 * PI - PI;
       const double height = heightSampler != nullptr
-        ? static_cast<double>(heightSampler->sample(static_cast<float>(u), static_cast<float>(v)))
-        : 0.0;
+                              ? static_cast<double>(heightSampler->sample(static_cast<float>(u), static_cast<float>(v)))
+                              : 0.0;
       gridPositions[i * row + j] = ellipsoidToECEF(lat, lon, height) - tileCenter;
     }
   }
@@ -87,19 +90,18 @@ inline void generateTileVertices(
   {
     const double v = static_cast<double>(i) / GRID_RESOLUTION;
     const double u = static_cast<double>(j) / GRID_RESOLUTION;
-    const double texelStepU = heightSampler != nullptr
-      ? static_cast<double>(heightSampler->transform.scale.x) / HEIGHTFIELD_RESOLUTION
-      : 0.0;
-    const double texelStepV = heightSampler != nullptr
-      ? static_cast<double>(heightSampler->transform.scale.y) / HEIGHTFIELD_RESOLUTION
-      : 0.0;
+    const double texelStepU =
+      heightSampler != nullptr ? static_cast<double>(heightSampler->transform.scale.x) / HEIGHTFIELD_RESOLUTION : 0.0;
+    const double texelStepV =
+      heightSampler != nullptr ? static_cast<double>(heightSampler->transform.scale.y) / HEIGHTFIELD_RESOLUTION : 0.0;
     const auto pointAt = [&](double uu, double vv) -> glm::dvec3
     {
       const double lat = glm::atan(glm::sinh(PI * (1.0 - 2.0 * (coordy + vv) / n)));
       const double lon = ((coordx + uu) / n) * 2.0 * PI - PI;
-      const double height = heightSampler != nullptr
-        ? static_cast<double>(heightSampler->sample(static_cast<float>(uu), static_cast<float>(vv)))
-        : 0.0;
+      const double height =
+        heightSampler != nullptr
+          ? static_cast<double>(heightSampler->sample(static_cast<float>(uu), static_cast<float>(vv)))
+          : 0.0;
       return ellipsoidToECEF(lat, lon, height) - tileCenter;
     };
     const glm::dvec3 dEast = pointAt(u + texelStepU, v) - pointAt(u - texelStepU, v);
@@ -168,21 +170,27 @@ inline void generateTileVertices(
 
         const double lat = glm::atan(glm::sinh(PI * (1.0 - 2.0 * (coordy + v) / n)));
         const double lon = ((coordx + u) / n) * 2.0 * PI - PI;
-        const double lonOffset =
-          (edge == 0) ? -skirtOffsetPercentage * lonWidthRad : (edge == 2) ? skirtOffsetPercentage * lonWidthRad : 0.0;
-        const double latOffset =
-          (edge == 3) ? skirtOffsetPercentage * latHeightRad : (edge == 1) ? -skirtOffsetPercentage * latHeightRad : 0.0;
-        const double height = (heightSampler != nullptr
-            ? static_cast<double>(heightSampler->sample(static_cast<float>(u), static_cast<float>(v)))
-            : 0.0) - skirtHeight;
+        const double lonOffset = (edge == 0)   ? -skirtOffsetPercentage * lonWidthRad
+                                 : (edge == 2) ? skirtOffsetPercentage * lonWidthRad
+                                               : 0.0;
+        const double latOffset = (edge == 3)   ? skirtOffsetPercentage * latHeightRad
+                                 : (edge == 1) ? -skirtOffsetPercentage * latHeightRad
+                                               : 0.0;
+        const double height =
+          (heightSampler != nullptr
+             ? static_cast<double>(heightSampler->sample(static_cast<float>(u), static_cast<float>(v)))
+             : 0.0) -
+          skirtHeight;
         // The skirt duplicates a grid edge vertex; inherit its normal so the wall shades
         // continuously with the surface it hides.
-        const gpu::Index gridRow = edge == 0
-          ? static_cast<gpu::Index>(GRID_RESOLUTION - k)
-          : edge == 1 ? GRID_RESOLUTION : edge == 2 ? k : 0;
-        const gpu::Index gridCol = edge == 0
-          ? 0
-          : edge == 1 ? static_cast<gpu::Index>(GRID_RESOLUTION - k) : edge == 2 ? GRID_RESOLUTION : k;
+        const gpu::Index gridRow = edge == 0   ? static_cast<gpu::Index>(GRID_RESOLUTION - k)
+                                   : edge == 1 ? GRID_RESOLUTION
+                                   : edge == 2 ? k
+                                               : 0;
+        const gpu::Index gridCol = edge == 0   ? 0
+                                   : edge == 1 ? static_cast<gpu::Index>(GRID_RESOLUTION - k)
+                                   : edge == 2 ? GRID_RESOLUTION
+                                               : k;
         vertices[GRID_VERTEX_COUNT + edgeBase[edge] + k] = gpu::Vertex{
           .position = glm::vec3(ellipsoidToECEF(lat + latOffset, lon + lonOffset, height) - tileCenter),
           .normal = glm::vec3(gridNormal(gridRow, gridCol)),
@@ -408,10 +416,10 @@ inline void generateTileIndices(std::span<gpu::Index>& indices)
   std::array<std::array<gpu::Index, GRID_RESOLUTION + 1>, 4> edgeIndex{};
   for (gpu::Index k = 0; k <= GRID_RESOLUTION; ++k)
   {
-    edgeIndex[0][k] = (GRID_RESOLUTION - k) * (GRID_RESOLUTION + 1); // west: south → north
+    edgeIndex[0][k] = (GRID_RESOLUTION - k) * (GRID_RESOLUTION + 1);         // west: south → north
     edgeIndex[1][k] = (GRID_RESOLUTION + 1) * (GRID_RESOLUTION + 1) - 1 - k; // south: east → west
-    edgeIndex[2][k] = k * (GRID_RESOLUTION + 1) + GRID_RESOLUTION;   // east: north → south
-    edgeIndex[3][k] = k;                                             // north: west → east
+    edgeIndex[2][k] = k * (GRID_RESOLUTION + 1) + GRID_RESOLUTION;           // east: north → south
+    edgeIndex[3][k] = k;                                                     // north: west → east
   }
   std::size_t offset = TILE_NUM_GRID_INDICES;
   for (gpu::Index edge = 0; edge < 4; ++edge)

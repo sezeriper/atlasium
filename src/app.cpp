@@ -28,7 +28,7 @@ SDL_AppResult App::init()
 
     GeoCoords startCoords{39.811124, 30.528396};
     camera.position = geoToECEF(startCoords);
-    camera.up = getSurfaceNormal(startCoords);
+    camera.up = geodeticNormal(glm::radians(startCoords.latitude), glm::radians(startCoords.longitude));
     int pixelWidth = 0;
     int pixelHeight = 0;
     SDL_GetWindowSizeInPixels(window.getPtr(), &pixelWidth, &pixelHeight);
@@ -169,7 +169,7 @@ SDL_AppResult App::update()
   lastFrame_ = current;
 
   // Keep the camera's up vector aligned with the surface normal as it moves around the globe.
-  camera.up = getSurfaceNormal(ecefToGeo(camera.position));
+  camera.up = geodeticNormal(camera.position);
 
   const bool* keyStates = SDL_GetKeyboardState(NULL);
   camera.updateKeyboard(dt, keyStates);
