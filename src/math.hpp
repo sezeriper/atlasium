@@ -28,11 +28,34 @@ struct GeoCoords
 
 using ECEFCoords = glm::dvec3;
 
+// Unit geodetic surface normal at geodetic (latRad, lonRad): (x/a², y/a², z/b²) of the surface
+// point reduces to this unit vector. Shared by displaced-vertex generation.
+inline glm::dvec3 geodeticNormal(double latRad, double lonRad)
+{
+  const double sinLat = glm::sin(latRad);
+  const double cosLat = glm::cos(latRad);
+  return {cosLat * glm::cos(lonRad), cosLat * glm::sin(lonRad), sinLat};
+}
+
+// Ellipsoid surface point at geodetic (latRad, lonRad) lifted by heightMeters along the geodetic
+// normal. Single definition behind geoToECEF/tileToECEF and tile-vertex displacement.
+inline ECEFCoords ellipsoidToECEF(double latRad, double lonRad, double heightMeters)
+{
+  constexpr double e2 = 1.0 - (SEMI_MINOR * SEMI_MINOR) / (SEMI_MAJOR * SEMI_MAJOR);
+  const double sinLat = glm::sin(latRad);
+  const double cosLat = glm::cos(latRad);
+  const double primeVerticalN = SEMI_MAJOR / glm::sqrt(1.0 - e2 * sinLat * sinLat);
+  return {
+    (primeVerticalN + heightMeters) * cosLat * glm::cos(lonRad),
+    (primeVerticalN + heightMeters) * cosLat * glm::sin(lonRad),
+    (primeVerticalN * (1.0 - e2) + heightMeters) * sinLat};
+}
+
 /**
  * Returns the surface normal vector for the given geographic coordinates (latitude and longitude) on the WGS84
  * ellipsoid.
  */
-static inline glm::vec3 getSurfaceNormal(const GeoCoords& geo)
+inline glm::vec3 getSurfaceNormal(const GeoCoords& geo)
 {
   const double latRad = glm::radians(geo.latitude);
   const double lonRad = glm::radians(geo.longitude);
@@ -54,55 +77,25 @@ static inline glm::vec3 getSurfaceNormal(const GeoCoords& geo)
 /**
  * Converts geographic coordinates (latitude and longitude) to ECEF (Earth-Centered, Earth-Fixed) coordinates.
  */
-static inline ECEFCoords geoToECEF(const GeoCoords& geo)
+inline ECEFCoords geoToECEF(const GeoCoords& geo)
 {
-  const double latRad = glm::radians(geo.latitude);
-  const double lonRad = glm::radians(geo.longitude);
-
-  constexpr double a = SEMI_MAJOR;
-  constexpr double b = SEMI_MINOR;
-  constexpr double e2 = 1.0 - (b * b) / (a * a);
-
-  const double sinLat = glm::sin(latRad);
-  const double cosLat = glm::cos(latRad);
-  const double N = a / glm::sqrt(1.0 - e2 * sinLat * sinLat);
-
-  const double x = N * cosLat * glm::cos(lonRad);
-  const double y = N * cosLat * glm::sin(lonRad);
-  const double z = N * (1.0 - e2) * sinLat;
-
-  return {x, y, z};
+  return ellipsoidToECEF(glm::radians(geo.latitude), glm::radians(geo.longitude), 0.0);
 }
 
 /**
  * Converts geographic coordinates (latitude and longitude) and height above ellipsoid to
  * ECEF (Earth-Centered, Earth-Fixed) coordinates.
  */
-static inline ECEFCoords geoToECEF(const GeoCoords& geo, double height)
+inline ECEFCoords geoToECEF(const GeoCoords& geo, double height)
 {
-  const double latRad = glm::radians(geo.latitude);
-  const double lonRad = glm::radians(geo.longitude);
-
-  constexpr double a = SEMI_MAJOR;
-  constexpr double b = SEMI_MINOR;
-  constexpr double e2 = 1.0 - (b * b) / (a * a);
-
-  const double sinLat = glm::sin(latRad);
-  const double cosLat = glm::cos(latRad);
-  const double N = a / glm::sqrt(1.0 - e2 * sinLat * sinLat);
-
-  const double x = (N + height) * cosLat * glm::cos(lonRad);
-  const double y = (N + height) * cosLat * glm::sin(lonRad);
-  const double z = (N * (1.0 - e2) + height) * sinLat;
-
-  return {x, y, z};
+  return ellipsoidToECEF(glm::radians(geo.latitude), glm::radians(geo.longitude), height);
 }
 
 /**
  * Converts ECEF (Earth-Centered, Earth-Fixed) coordinates to geographic coordinates.
  * Uses fixed-point iteration (Bowring's method) and returns latitude/longitude in degrees.
  */
-static inline GeoCoords ecefToGeo(const ECEFCoords& position)
+inline GeoCoords ecefToGeo(const ECEFCoords& position)
 {
   constexpr double a = SEMI_MAJOR;
   constexpr double b = SEMI_MINOR;
@@ -127,24 +120,12 @@ static inline GeoCoords ecefToGeo(const ECEFCoords& position)
 /**
  * Converts fractional tile coordinates to geographic coordinates (latitude and longitude) in radians.
  */
-static inline ECEFCoords tileToECEF(std::uint32_t tile_zoom, double tile_x, double tile_y)
+inline ECEFCoords tileToECEF(std::uint32_t tile_zoom, double tile_x, double tile_y)
 {
   const double n = glm::pow(2.0, tile_zoom);
   const double lon = (tile_x / n) * 2.0 * PI - PI;
   const double lat = glm::atan(glm::sinh(PI * (1.0 - 2.0 * tile_y / n)));
 
-  constexpr double a = SEMI_MAJOR;
-  constexpr double b = SEMI_MINOR;
-  constexpr double e2 = 1.0 - (b * b) / (a * a);
-
-  const double sin_lat = glm::sin(lat);
-  const double cos_lat = glm::cos(lat);
-  const double N = a / glm::sqrt(1.0 - e2 * sin_lat * sin_lat);
-
-  const double x = N * cos_lat * glm::cos(lon);
-  const double y = N * cos_lat * glm::sin(lon);
-  const double z = N * (1.0 - e2) * sin_lat;
-
-  return {x, y, z};
+  return ellipsoidToECEF(lat, lon, 0.0);
 }
 } // namespace atl

@@ -20,7 +20,6 @@ struct ElevationStreamerStats
   std::uint64_t failures = 0;
   std::uint64_t queueDrops = 0;
   std::uint64_t staleResults = 0;
-  std::uint64_t zeroFilled = 0;
   std::size_t outstanding = 0;
   std::size_t resident = 0;
   std::size_t residentBytes = 0;
@@ -54,9 +53,6 @@ private:
   void drainFetchResults(std::uint64_t frame, TimePoint now);
   void drainDecodeResults(std::uint64_t frame, TimePoint now);
   ProcessOutcome processResult(TileLoadResult&& result, std::uint64_t frame, TimePoint now);
-
-  std::uint64_t loaded_ = 0;
-  std::uint64_t zeroFilled_ = 0;
 };
 
 inline TileFetchConfig terrariumFetchConfig()

@@ -34,7 +34,6 @@ struct HeightfieldTile
 {
   std::vector<float> heights; // row-major y*256+x, meters, <=0 clamped to 0 (ocean/no-data)
   Uint32 size = static_cast<Uint32>(HEIGHTFIELD_BYTES); // TileAssetStore payload byte accounting
-  bool noData = false; // 404 → zero-filled marker: heights are all zero and carry no real terrain
 };
 
 inline HeightfieldTile buildHeightfield(std::span<const std::byte> rgba)
@@ -54,14 +53,6 @@ inline HeightfieldTile buildHeightfield(std::span<const std::byte> rgba)
       tile.heights[y * HEIGHTFIELD_RESOLUTION + x] = height <= 0.0f ? 0.0f : height;
     }
   }
-  return tile;
-}
-
-inline HeightfieldTile makeZeroHeightfield() // 404 → sea level
-{
-  HeightfieldTile tile;
-  tile.heights.assign(HEIGHTFIELD_VALUE_COUNT, 0.0f);
-  tile.noData = true;
   return tile;
 }
 

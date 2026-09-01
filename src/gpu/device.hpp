@@ -22,7 +22,11 @@ class Device
 public:
   SDL_AppResult init()
   {
-    SDL_InitSubSystem(SDL_INIT_VIDEO);
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
+    {
+      SDL_Log("InitSubSystem(VIDEO) failed: %s", SDL_GetError());
+      return SDL_APP_FAILURE;
+    }
 
     device = SDL_CreateGPUDevice(
       SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_METALLIB,

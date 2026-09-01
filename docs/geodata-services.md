@@ -141,7 +141,9 @@ https://s3.amazonaws.com/elevation-tiles-prod/geotiff/{z}/{x}/{y}.tif       # ra
 
 - Hosted by the **AWS Open Data Sponsorship Program**: public-read S3, egress costs sponsored — free to consumers with no credentials and no request limits. No SLA; be a good citizen (see 4.5).
 - Bucket region is `us-east-1`; an EU replica exists (see registry page). The global `s3.amazonaws.com` host is the right default.
-- S3 returns **404 for missing tiles** (e.g. beyond z15, or some ocean areas) — treat as "no data", not as an error to retry.
+- S3 returns **404 for missing tiles** (e.g. beyond z15, or some ocean areas) — treat as a coverage
+  gap, not as an error to retry hot. The mesh resolves the deepest **real** ancestor heightfield
+  (upsampling) instead of treating the 404 as sea level; the tile stays requestable after a cooldown.
 
 ### 4.2 Format — `terrarium`
 
@@ -154,9 +156,10 @@ elevation_meters = (R * 256 + G + B / 256) - 32768
 - Valid range of the encoded data: **−11,000 m to +8,900 m**.
 - Precision: 1/256 ≈ 0.004 m per blue step (source data is coarser — see 4.4).
 - Ocean / no-data pixels: treat decoded values ≤ 0 as sea level (0 m).
-- 404 tiles are no-data, never retried: the mesh resolves the deepest **real** ancestor heightfield instead
-  of baking 0 m from the no-data tile (a plain sea-level tile sinks below real-height neighbors). Only
-  when no real data exists anywhere up the chain does the mesh fall back to 0 m for that tile.
+- A 404 tile is a coverage gap, never a sea-level answer: the mesh resolves the deepest **real**
+  ancestor heightfield instead of baking 0 m from the missing tile (a plain sea-level tile sinks
+  below real-height neighbors). Only when no real data exists anywhere up the chain does the mesh
+  fall back to 0 m for that tile. The 404 stays retryable (cooldown) rather than cached as permanent 0 m.
 
 C++ decode:
 
@@ -197,9 +200,9 @@ Relevant modules: `src/tile_manager.hpp`, `src/tile_generator.hpp`, `src/texture
 - **Request budgets**: a full-viewport globe session at z13–z15 can pull thousands of imagery tiles. Multiply an estimated worst-case tile count by $0.00025 (paid tier) to sanity-check cost; enforce a per-session tile budget so a runaway viewport can't burn the free 750k/month.
 - **Elevation first, imagery second**: fetch `terrarium` for the visible quadtree nodes, displace the mesh, then fetch imagery at the same or +1..+2 zoom (imagery z can exceed terrain z since terrarium caps at 15).
 - **Format choice**: `.jpg90` for imagery (JPEG-only regardless), `.png` for terrarium (lossless required — never re-encode terrain tiles lossily).
-- **Handle 404 as data, never retry**: beyond-coverage imagery zooms 404 → show nothing; terrain tiles 404 →
-  no-data marker (terminal), but the mesh resolves the deepest real ancestor heightfield rather than
-  dropping to 0 m — see 4.2.
+- **Handle 404 as a coverage gap, retry with cooldown**: beyond-coverage imagery zooms 404 → show
+  nothing; terrain tiles 404 → upsample from the deepest real ancestor heightfield (never bake 0 m
+  as if it were ocean), keeping the tile requestable — see 4.2.
 - **Threading**: do HTTP off the render thread (see `src/utils.hpp` / app loop); decode PNGs (stb_image or similar) in the same worker pool.
 
 ### Cost guardrail example

@@ -6,9 +6,11 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
-namespace
+namespace atl
 {
-static glm::mat4 createInfiniteReversedZ(float fovRadians, float aspectRatio, float zNear)
+namespace detail
+{
+inline glm::mat4 createInfiniteReversedZ(float fovRadians, float aspectRatio, float zNear)
 {
   float f = 1.0f / glm::tan(fovRadians / 2.0f);
 
@@ -22,10 +24,7 @@ static glm::mat4 createInfiniteReversedZ(float fovRadians, float aspectRatio, fl
 
   return proj;
 }
-} // namespace
-
-namespace atl
-{
+} // namespace detail
 
 class Camera
 {
@@ -41,7 +40,7 @@ public:
   float pitch{0.0f};
   glm::vec3 up{0.0f, 0.0f, 1.0f}; // Default to ECEF Z up
 
-  glm::mat4 calcProjMat() const { return createInfiniteReversedZ(glm::radians(fov), aspect, near); }
+  glm::mat4 calcProjMat() const { return detail::createInfiniteReversedZ(glm::radians(fov), aspect, near); }
 
   glm::vec3 getFront() const
   {
@@ -116,17 +115,4 @@ private:
   }
 };
 
-/**
- * Designed for orbital view around a center point.
- */
-class OrbitalCamera: public Camera
-{
-public:
-  float distance{10.0f};
-
-  glm::mat4 getViewProjMat() const { return calcProjMat() * calcViewMat(); }
-
-private:
-  glm::mat4 calcViewMat() const { return glm::lookAt(-distance * getFront(), glm::vec3{0.0f}, up); }
-};
 } // namespace atl

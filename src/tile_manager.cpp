@@ -16,6 +16,24 @@
 namespace atl
 {
 
+namespace
+{
+constexpr double MEBIBYTE = 1024.0 * 1024.0;
+
+template <typename Stats>
+void logNetworkStats(const char* label, const Stats& stats)
+{
+  SDL_Log(
+    "%s network: requests=%llu bytes=%.1f MiB cacheWrites=%llu cacheHits=%llu notFound=%llu",
+    label,
+    static_cast<unsigned long long>(stats.networkRequests),
+    static_cast<double>(stats.networkBytes) / MEBIBYTE,
+    static_cast<unsigned long long>(stats.cacheWrites),
+    static_cast<unsigned long long>(stats.cacheHits),
+    static_cast<unsigned long long>(stats.notFound));
+}
+} // namespace
+
 std::optional<NodeCoords> resolveElevationSource(
   const TileAssetStore<HeightfieldTile>& assets, const NodeCoords& source)
 {
@@ -23,7 +41,7 @@ std::optional<NodeCoords> resolveElevationSource(
   {
     const NodeCoords candidate{level, source.x >> (source.level - level), source.y >> (source.level - level)};
     const HeightfieldTile* field = assets.payload(candidate);
-    if (field != nullptr && !field->noData)
+    if (field != nullptr)
     {
       return candidate;
     }
@@ -223,7 +241,6 @@ void TileManager::logStreamerStats(TimePoint now)
 
   lastStatsLog_ = now;
   const TileStreamerStats stats = streamer_.stats();
-  constexpr double MEBIBYTE = 1024.0 * 1024.0;
   SDL_Log(
     "TileStreamer: submitted=%llu loaded=%llu failures=%llu queue_drops=%llu stale=%llu upload_failures=%llu "
     "outstanding=%zu resident=%zu texture_mib=%.1f",
@@ -236,33 +253,20 @@ void TileManager::logStreamerStats(TimePoint now)
     stats.outstanding,
     stats.resident,
     static_cast<double>(stats.textureBytes) / MEBIBYTE);
-  SDL_Log(
-    "Tiles network: requests=%llu bytes=%.1f MiB cacheWrites=%llu cacheHits=%llu notFound=%llu",
-    static_cast<unsigned long long>(stats.networkRequests),
-    static_cast<double>(stats.networkBytes) / MEBIBYTE,
-    static_cast<unsigned long long>(stats.cacheWrites),
-    static_cast<unsigned long long>(stats.cacheHits),
-    static_cast<unsigned long long>(stats.notFound));
+  logNetworkStats("Tiles", stats);
   const ElevationStreamerStats elevation = elevationStreamer_.stats();
   SDL_Log(
-    "ElevationStreamer: submitted=%llu loaded=%llu zero_filled=%llu failures=%llu queue_drops=%llu stale=%llu "
+    "ElevationStreamer: submitted=%llu loaded=%llu failures=%llu queue_drops=%llu stale=%llu "
     "outstanding=%zu resident=%zu heightfield_mib=%.1f",
     static_cast<unsigned long long>(elevation.submitted),
     static_cast<unsigned long long>(elevation.loaded),
-    static_cast<unsigned long long>(elevation.zeroFilled),
     static_cast<unsigned long long>(elevation.failures),
     static_cast<unsigned long long>(elevation.queueDrops),
     static_cast<unsigned long long>(elevation.staleResults),
     elevation.outstanding,
     elevation.resident,
     static_cast<double>(elevation.residentBytes) / MEBIBYTE);
-  SDL_Log(
-    "Elevation network: requests=%llu bytes=%.1f MiB cacheWrites=%llu cacheHits=%llu notFound=%llu",
-    static_cast<unsigned long long>(elevation.networkRequests),
-    static_cast<double>(elevation.networkBytes) / MEBIBYTE,
-    static_cast<unsigned long long>(elevation.cacheWrites),
-    static_cast<unsigned long long>(elevation.cacheHits),
-    static_cast<unsigned long long>(elevation.notFound));
+  logNetworkStats("Elevation", elevation);
 }
 
 } // namespace atl

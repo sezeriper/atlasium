@@ -130,6 +130,7 @@ target_link_libraries(atlasium_tile_streaming PUBLIC
   TurboJpeg::TurboJpeg
   CURL::libcurl
 )
+target_compile_definitions(atlasium_tile_streaming PUBLIC GLM_ENABLE_EXPERIMENTAL)
 target_link_libraries(atlasium_tile_streaming PRIVATE atlasium_wuffs)
 
 add_executable(atlasium

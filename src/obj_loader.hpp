@@ -11,7 +11,7 @@
 
 namespace
 {
-inline const char* skipSpace(const char* ptr, const char* end)
+const char* skipSpace(const char* ptr, const char* end)
 {
   while (ptr < end && (*ptr == ' ' || *ptr == '\t'))
   {
@@ -20,7 +20,7 @@ inline const char* skipSpace(const char* ptr, const char* end)
   return ptr;
 }
 
-inline const char* nextLine(const char* ptr, const char* end)
+const char* nextLine(const char* ptr, const char* end)
 {
   while (ptr < end && *ptr != '\n' && *ptr != '\r')
   {
@@ -34,14 +34,14 @@ inline const char* nextLine(const char* ptr, const char* end)
   return ptr;
 }
 
-inline const char* parseFloat(const char* ptr, const char* end, float& value)
+const char* parseFloat(const char* ptr, const char* end, float& value)
 {
   ptr = skipSpace(ptr, end);
   auto res = std::from_chars(ptr, end, value);
   return res.ptr;
 }
 
-inline const char* parseInt(const char* ptr, const char* end, int& value)
+const char* parseInt(const char* ptr, const char* end, int& value)
 {
   auto res = std::from_chars(ptr, end, value);
   return res.ptr;
@@ -51,49 +51,10 @@ inline const char* parseInt(const char* ptr, const char* end, int& value)
 namespace atl
 {
 /**
- * Reads the diffuse texture from the MTL file associated with the OBJ.
- * This is a very basic implementation that only looks for the first "map_Kd" entry.
- */
-// static Texture readDiffuseTextureFromMTL(const std::filesystem::path& path)
-// {
-//   const auto content = loadFileText(path);
-//   const char* ptr = content.data();
-//   const char* end = content.data() + content.size();
-//   while (ptr < end) {
-//     ptr = skipSpace(ptr, end);
-//     if (ptr >= end) break;
-
-//     if (*ptr == '#') {
-//       ptr = nextLine(ptr, end);
-//       continue;
-//     }
-
-//     if (std::strncmp(ptr, "map_Kd", 6) == 0 && (ptr + 6 < end && std::isspace(*(ptr + 6)))) {
-//       ptr += 6; // Skip "map_Kd"
-//       ptr = skipSpace(ptr, end);
-
-//       // Extract texture path
-//       const char* lineEnd = ptr;
-//       while (lineEnd < end && *lineEnd != '\n' && *lineEnd != '\r') lineEnd++;
-
-//       std::string texturePathRaw(ptr, lineEnd);
-//       std::replace(texturePathRaw.begin(), texturePathRaw.end(), '\\', '/');
-
-//       std::filesystem::path fullPath = path.parent_path() / texturePathRaw;
-
-//       return loadPNG(fullPath);
-//     }
-
-//     ptr = nextLine(ptr, end);
-//   }
-//   return { 0, 0, {} };
-// }
-
-/**
  * Note: This is a very basic OBJ loader that only supports a subset of the format.
  * It is designed for simplicity and may not handle all edge cases or features of the OBJ format.
  */
-static std::pair<std::vector<gpu::Vertex>, std::vector<gpu::Index>> loadOBJ(const std::filesystem::path& path)
+inline std::pair<std::vector<gpu::Vertex>, std::vector<gpu::Index>> loadOBJ(const std::filesystem::path& path)
 {
   // Read file into memory (This is the only necessary allocation)
   const auto content = loadFileText(path);

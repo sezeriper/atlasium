@@ -53,14 +53,12 @@ private:
     Deferred, // eviction could not free the byte budget; result moved back into deferredResult_
   };
 
-  void drainFetchResults(TimePoint now);
   void drainDecodeResults(std::uint64_t frame, TimePoint now);
   ProcessOutcome processResult(TileLoadResult&& result, std::uint64_t frame, TimePoint now);
   void noteUploadFailure(NodeCoords coords, std::uint64_t generation, TimePoint now);
   void releaseTexture(gpu::TextureHandle texture);
 
   gpu::Allocator* allocator_ = nullptr;
-  std::uint64_t loaded_ = 0;
   std::uint64_t uploadFailures_ = 0;
 };
 

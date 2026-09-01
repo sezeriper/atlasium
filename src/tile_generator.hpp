@@ -15,6 +15,7 @@ namespace atl
 /**
  * Generates a vertices for a given tile coordinate.
  * Calculates a grid of vertices with positions calculated based on the tile's location on the globe.
+ * Vertex normals are derived from the displaced grid so they match the rendered geometry.
  * Writes the vertices to the provided span, which should have a size of NUM_VERTICES_PER_TILE to
  * accommodate the grid and, when skirtHeight > 0, the skirt ring of edge duplicates.
  */
@@ -33,7 +34,7 @@ constexpr double tileGeometricError(double radius)
 {
   return radius * SQRT_2 / static_cast<double>(TILE_PIXEL_WIDTH);
 }
-static void generateTileVertices(
+inline void generateTileVertices(
   const NodeCoords tile, const ECEFCoords tileCenter, std::span<gpu::Vertex> vertices,
   const HeightfieldSampler* heightSampler, double skirtHeight)
 {
@@ -41,9 +42,6 @@ static void generateTileVertices(
   const double coordy = static_cast<double>(tile.y);
 
   const double n = glm::pow(2.0, tile.level);
-  constexpr double a = SEMI_MAJOR;
-  constexpr double b = SEMI_MINOR;
-  constexpr double e2 = 1.0 - (b * b) / (a * a);
 
   std::uint32_t h = tile.x * 374761393U + tile.y * 668265263U + tile.level * 314159265U;
   h = (h ^ (h >> 13)) * 1274126177U;
@@ -58,32 +56,10 @@ static void generateTileVertices(
   const double latSouthRad = glm::atan(glm::sinh(PI * (1.0 - 2.0 * (coordy + 1.0) / n)));
   const double latHeightRad = latNorthRad - latSouthRad;
 
-  // Builds one displaced vertex: ellipsoidal point at (latRad, lonRad) lifted by heightMeters along
-  // the geodetic normal, relative to tileCenter. Shared by the grid loop and skirt emission.
-  const auto makeVertex = [&](double latRad, double lonRad, double heightMeters, float u, float v) -> gpu::Vertex
-  {
-    const double sin_lat = glm::sin(latRad);
-    const double cos_lat = glm::cos(latRad);
-    const double N = a / glm::sqrt(1.0 - e2 * sin_lat * sin_lat);
-    const double z = N * (1.0 - e2) * sin_lat;
-
-    const double x = N * cos_lat * glm::cos(lonRad);
-    const double y = N * cos_lat * glm::sin(lonRad);
-
-    const glm::dvec3 posDouble{x, y, z};
-    const glm::dvec3 normalDouble = glm::normalize(
-      glm::dvec3(
-        posDouble.x / SEMI_MAJOR_SQUARED, posDouble.y / SEMI_MAJOR_SQUARED, posDouble.z / SEMI_MINOR_SQUARED));
-    const glm::dvec3 displaced = posDouble + normalDouble * heightMeters;
-
-    return gpu::Vertex{
-      .position = glm::vec3(displaced - tileCenter),
-      .normal = glm::vec3(normalDouble),
-      .color = tileColor,
-      .uv = glm::vec2{u, v},
-    };
-  };
-
+  // Pass 1: displaced grid positions. Normals must come from this displaced surface —
+  // the geometry that is actually rendered — not the ellipsoid.
+  const gpu::Index row = GRID_RESOLUTION + 1;
+  std::array<glm::dvec3, GRID_VERTEX_COUNT> gridPositions{};
   for (gpu::Index i = 0; i <= GRID_RESOLUTION; ++i)
   {
     const double v = static_cast<double>(i) / GRID_RESOLUTION;
@@ -96,8 +72,64 @@ static void generateTileVertices(
       const double height = heightSampler != nullptr
         ? static_cast<double>(heightSampler->sample(static_cast<float>(u), static_cast<float>(v)))
         : 0.0;
-      vertices[i * (GRID_RESOLUTION + 1) + j] =
-        makeVertex(lat, lon, height, static_cast<float>(u), static_cast<float>(v));
+      gridPositions[i * row + j] = ellipsoidToECEF(lat, lon, height) - tileCenter;
+    }
+  }
+
+  // Surface normals from elevation slopes sampled one heightfield texel on either side of the
+  // vertex (Cesium's computeVertexNormals): the tangent frame follows the displaced surface at
+  // the data's own resolution, so lighting stays consistent from the coarsest tiles down. v
+  // grows southward (v = 1 is the tile's south edge, as in Web Mercator), so the northward
+  // tangent subtracts the v-increasing sample; cross(east, north) points outward. The sampled
+  // height clamps at the tile edges (one-sided difference); a degenerate cliff fold falls back
+  // to the geodetic normal.
+  const auto gridNormal = [&](gpu::Index i, gpu::Index j) -> glm::dvec3
+  {
+    const double v = static_cast<double>(i) / GRID_RESOLUTION;
+    const double u = static_cast<double>(j) / GRID_RESOLUTION;
+    const double texelStepU = heightSampler != nullptr
+      ? static_cast<double>(heightSampler->transform.scale.x) / HEIGHTFIELD_RESOLUTION
+      : 0.0;
+    const double texelStepV = heightSampler != nullptr
+      ? static_cast<double>(heightSampler->transform.scale.y) / HEIGHTFIELD_RESOLUTION
+      : 0.0;
+    const auto pointAt = [&](double uu, double vv) -> glm::dvec3
+    {
+      const double lat = glm::atan(glm::sinh(PI * (1.0 - 2.0 * (coordy + vv) / n)));
+      const double lon = ((coordx + uu) / n) * 2.0 * PI - PI;
+      const double height = heightSampler != nullptr
+        ? static_cast<double>(heightSampler->sample(static_cast<float>(uu), static_cast<float>(vv)))
+        : 0.0;
+      return ellipsoidToECEF(lat, lon, height) - tileCenter;
+    };
+    const glm::dvec3 dEast = pointAt(u + texelStepU, v) - pointAt(u - texelStepU, v);
+    const glm::dvec3 dNorth = pointAt(u, v - texelStepV) - pointAt(u, v + texelStepV);
+    const glm::dvec3 cross = glm::cross(dEast, dNorth);
+    const double length = glm::length(cross);
+    if (length < 1e-9)
+    {
+      const double lat = glm::atan(glm::sinh(PI * (1.0 - 2.0 * (coordy + v) / n)));
+      const double lon = ((coordx + u) / n) * 2.0 * PI - PI;
+      return geodeticNormal(lat, lon);
+    }
+    return cross / length;
+  };
+
+  // Pass 2: emit grid vertices with displaced-surface normals.
+  for (gpu::Index i = 0; i <= GRID_RESOLUTION; ++i)
+  {
+    const double v = static_cast<double>(i) / GRID_RESOLUTION;
+
+    for (gpu::Index j = 0; j <= GRID_RESOLUTION; ++j)
+    {
+      const double u = static_cast<double>(j) / GRID_RESOLUTION;
+      const gpu::Index gridIndex = i * row + j;
+      vertices[gridIndex] = gpu::Vertex{
+        .position = glm::vec3(gridPositions[gridIndex]),
+        .normal = glm::vec3(gridNormal(i, j)),
+        .color = tileColor,
+        .uv = glm::vec2{static_cast<float>(u), static_cast<float>(v)},
+      };
     }
   }
 
@@ -143,14 +175,26 @@ static void generateTileVertices(
         const double height = (heightSampler != nullptr
             ? static_cast<double>(heightSampler->sample(static_cast<float>(u), static_cast<float>(v)))
             : 0.0) - skirtHeight;
-        vertices[GRID_VERTEX_COUNT + edgeBase[edge] + k] =
-          makeVertex(lat + latOffset, lon + lonOffset, height, static_cast<float>(u), static_cast<float>(v));
+        // The skirt duplicates a grid edge vertex; inherit its normal so the wall shades
+        // continuously with the surface it hides.
+        const gpu::Index gridRow = edge == 0
+          ? static_cast<gpu::Index>(GRID_RESOLUTION - k)
+          : edge == 1 ? GRID_RESOLUTION : edge == 2 ? k : 0;
+        const gpu::Index gridCol = edge == 0
+          ? 0
+          : edge == 1 ? static_cast<gpu::Index>(GRID_RESOLUTION - k) : edge == 2 ? GRID_RESOLUTION : k;
+        vertices[GRID_VERTEX_COUNT + edgeBase[edge] + k] = gpu::Vertex{
+          .position = glm::vec3(ellipsoidToECEF(lat + latOffset, lon + lonOffset, height) - tileCenter),
+          .normal = glm::vec3(gridNormal(gridRow, gridCol)),
+          .color = tileColor,
+          .uv = glm::vec2{static_cast<float>(u), static_cast<float>(v)},
+        };
       }
     }
   }
 }
 
-static BoundingSphere generateTileBoundingSphere(const std::span<gpu::Vertex>& vertices, const glm::dvec3& tileCenter)
+inline BoundingSphere generateTileBoundingSphere(const std::span<gpu::Vertex>& vertices, const glm::dvec3& tileCenter)
 {
   if (vertices.empty())
     return {tileCenter, 0.0};
@@ -179,7 +223,7 @@ static BoundingSphere generateTileBoundingSphere(const std::span<gpu::Vertex>& v
   return {tileCenter + glm::dvec3(localCenter), static_cast<double>(maxDist)};
 }
 
-static BoundingSphere generateBoundingSphereLoose(std::uint32_t level, std::uint32_t x, std::uint32_t y)
+inline BoundingSphere generateBoundingSphereLoose(std::uint32_t level, std::uint32_t x, std::uint32_t y)
 {
   // 1. Get the mathematical center of the tile
   const glm::dvec3 center = tileToECEF(level, x + 0.5, y + 0.5);
@@ -201,9 +245,7 @@ static BoundingSphere generateBoundingSphereLoose(std::uint32_t level, std::uint
   return {center, maxRadius};
 }
 
-// Assuming Ellipsoid::scaleToUnitSphere is defined in your namespace as before.
-
-static glm::dvec3 generateHorizonCullingPoint(
+inline glm::dvec3 generateHorizonCullingPoint(
   const std::span<gpu::Vertex>& vertices, const glm::dvec3& tileCenter, const BoundingSphere& boundingSphere)
 {
   if (vertices.empty())
@@ -266,7 +308,7 @@ static glm::dvec3 generateHorizonCullingPoint(
   return scaledSpaceDirectionToPoint * resultMagnitude;
 }
 
-static glm::dvec3 generateHorizonCullingPointLoose(const BoundingSphere& boundingSphere)
+inline glm::dvec3 generateHorizonCullingPointLoose(const BoundingSphere& boundingSphere)
 {
   const glm::dvec3 directionToPoint = boundingSphere.position;
 
@@ -335,7 +377,7 @@ static glm::dvec3 generateHorizonCullingPointLoose(const BoundingSphere& boundin
  * The provided span should have a size of TILE_NUM_INDICES to accommodate all the indices.
  */
 constexpr std::size_t TILE_INDEX_BUFFER_SIZE = TILE_NUM_INDICES * sizeof(gpu::Index);
-static void generateTileIndices(std::span<gpu::Index>& indices)
+inline void generateTileIndices(std::span<gpu::Index>& indices)
 {
   std::size_t index = 0;
   for (gpu::Index i = 0; i < GRID_RESOLUTION; ++i)
@@ -390,17 +432,4 @@ static void generateTileIndices(std::span<gpu::Index>& indices)
   }
 }
 
-static std::vector<glm::dvec3> getTileOrigins(const std::vector<NodeCoords>& tileCoords)
-{
-  std::vector<glm::dvec3> origins;
-  origins.reserve(tileCoords.size());
-  for (const auto& coords : tileCoords)
-  {
-    double coordx = static_cast<double>(coords.x);
-    double coordy = static_cast<double>(coords.y);
-    glm::dvec3 tileCenter = tileToECEF(coords.level, coordx + 0.5, coordy + 0.5);
-    origins.push_back(tileCenter);
-  }
-  return origins;
-}
 } // namespace atl

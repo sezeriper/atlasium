@@ -23,7 +23,14 @@ public:
     return SDL_APP_CONTINUE;
   }
 
-  void cleanup() { SDL_DestroyWindow(window); }
+  void cleanup()
+  {
+    if (window != nullptr)
+    {
+      SDL_DestroyWindow(window);
+      window = nullptr;
+    }
+  }
 
   SDL_Window* getPtr() const { return window; }
 
@@ -39,6 +46,6 @@ public:
   }
 
 private:
-  SDL_Window* window;
+  SDL_Window* window = nullptr;
 };
 } // namespace atl

@@ -16,7 +16,7 @@ struct RenderContext
   SDL_GPURenderPass* renderPass;
 };
 
-static SDL_GPURenderPass* beginRenderPass(const RenderContext& context)
+inline SDL_GPURenderPass* beginRenderPass(const RenderContext& context)
 {
   SDL_GPUColorTargetInfo colorTargetInfo{
     .texture = context.swapchainTexture,
@@ -37,13 +37,7 @@ static SDL_GPURenderPass* beginRenderPass(const RenderContext& context)
   return renderPass;
 }
 
-static void endRenderPass(const RenderContext& context)
-{
-  SDL_EndGPURenderPass(context.renderPass);
-  SDL_SubmitGPUCommandBuffer(context.commandBuffer);
-}
-
-static void bindVertexBuffer(const RenderContext& context, SDL_GPUBuffer* buffer)
+inline void bindVertexBuffer(const RenderContext& context, SDL_GPUBuffer* buffer)
 {
   SDL_GPUBufferBinding vertexBufferBinding{
     .buffer = buffer,
@@ -52,7 +46,7 @@ static void bindVertexBuffer(const RenderContext& context, SDL_GPUBuffer* buffer
   SDL_BindGPUVertexBuffers(context.renderPass, 0, &vertexBufferBinding, 1);
 };
 
-static void bindIndexBuffer(const RenderContext& context, SDL_GPUBuffer* buffer)
+inline void bindIndexBuffer(const RenderContext& context, SDL_GPUBuffer* buffer)
 {
   SDL_GPUBufferBinding indexBufferBinding{
     .buffer = buffer,
@@ -61,7 +55,7 @@ static void bindIndexBuffer(const RenderContext& context, SDL_GPUBuffer* buffer)
   SDL_BindGPUIndexBuffer(context.renderPass, &indexBufferBinding, SDL_GPU_INDEXELEMENTSIZE_16BIT);
 };
 
-static void bindSampler(const RenderContext& context, SDL_GPUTexture* texture)
+inline void bindSampler(const RenderContext& context, SDL_GPUTexture* texture)
 {
   SDL_GPUTextureSamplerBinding samplerBinding{
     .texture = texture,
@@ -70,7 +64,7 @@ static void bindSampler(const RenderContext& context, SDL_GPUTexture* texture)
   SDL_BindGPUFragmentSamplers(context.renderPass, 0, &samplerBinding, 1);
 }
 
-static void bindPipeline(const RenderContext& context)
+inline void bindPipeline(const RenderContext& context)
 {
   SDL_BindGPUGraphicsPipeline(context.renderPass, context.pipeline);
 }

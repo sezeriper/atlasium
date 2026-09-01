@@ -13,44 +13,6 @@ using namespace atl;
 
 namespace
 {
-void renderMain(const gpu::RenderContext& context, entt::registry& registry, const FPSCamera& camera)
-{
-  gpu::bindPipeline(context);
-
-  SDL_GPUBuffer* boundVertexBuffer = NULL;
-  SDL_GPUBuffer* boundIndexBuffer = NULL;
-  SDL_GPUTexture* boundTexture = NULL;
-
-  const glm::mat4 viewProjMat = camera.getViewProjMat();
-  const auto group =
-    registry.group<component::Position, component::VertexBuffer, component::IndexBuffer, component::Texture>();
-  for (const auto [entity, position, vertexBuffer, indexBuffer, texture] : group.each())
-  {
-    if (!registry.all_of<component::Visible>(entity))
-      continue;
-
-    if (boundIndexBuffer != indexBuffer.value)
-      gpu::bindIndexBuffer(context, indexBuffer.value);
-    if (boundVertexBuffer != vertexBuffer.value)
-      gpu::bindVertexBuffer(context, vertexBuffer.value);
-    if (boundTexture != texture.value)
-      gpu::bindSampler(context, texture.value);
-
-    boundVertexBuffer = vertexBuffer.value;
-    boundIndexBuffer = indexBuffer.value;
-    boundTexture = texture.value;
-
-    const gpu::Uniforms uniforms{
-      .viewProjection = viewProjMat,
-      .modelPosition = glm::vec4{position.value - camera.position, 1.0f},
-      .modelTransform = glm::mat4{1.0f},
-      .uvTransform = glm::vec4{1.0f, 1.0f, 0.0f, 0.0f},
-    };
-    SDL_PushGPUVertexUniformData(context.commandBuffer, 0, &uniforms, sizeof(uniforms));
-    SDL_DrawGPUIndexedPrimitives(context.renderPass, TILE_NUM_INDICES, 1, 0, 0, 0);
-  }
-}
-
 void renderTiles(
   const gpu::RenderContext& context, entt::registry& registry, const FPSCamera& camera, SDL_GPUBuffer* tileIndexBuffer)
 {
@@ -143,7 +105,11 @@ SDL_AppResult Renderer::init(SDL_Window* window)
     return SDL_APP_FAILURE;
   }
 
-  SDL_ShaderCross_Init();
+  if (!SDL_ShaderCross_Init())
+  {
+    SDL_Log("ShaderCross_Init failed: %s", SDL_GetError());
+    return SDL_APP_FAILURE;
+  }
 
   if (!SDL_ClaimWindowForGPUDevice(device.getPtr(), window))
   {
@@ -213,9 +179,27 @@ SDL_AppResult Renderer::initDebugSphere(gpu::Allocator& allocator)
 
   auto vboHandle = allocator.createVertexBuffer(vertices.size() * sizeof(gpu::Vertex));
   auto iboHandle = allocator.createIndexBuffer(indices.size() * sizeof(gpu::Index));
+  if (vboHandle.buffer == NULL || iboHandle.buffer == NULL)
+  {
+    if (vboHandle.buffer != NULL)
+    {
+      allocator.releaseBuffer(vboHandle.buffer);
+    }
+    if (iboHandle.buffer != NULL)
+    {
+      allocator.releaseBuffer(iboHandle.buffer);
+    }
+    return SDL_APP_FAILURE;
+  }
 
   auto vboMem = allocator.allocateBuffer(vboHandle);
   auto iboMem = allocator.allocateBuffer(iboHandle);
+  if (vboMem.size() != vboHandle.size || iboMem.size() != iboHandle.size)
+  {
+    allocator.releaseBuffer(vboHandle.buffer);
+    allocator.releaseBuffer(iboHandle.buffer);
+    return SDL_APP_FAILURE;
+  }
 
   memcpy(vboMem.data(), vertices.data(), vboHandle.size);
   memcpy(iboMem.data(), indices.data(), iboHandle.size);
@@ -276,6 +260,11 @@ SDL_AppResult Renderer::draw(entt::registry& registry, const FPSCamera& camera, 
   }
 
   context.renderPass = gpu::beginRenderPass(context);
+  if (context.renderPass == NULL)
+  {
+    SDL_SubmitGPUCommandBuffer(context.commandBuffer);
+    return SDL_APP_CONTINUE;
+  }
 
   renderTiles(context, registry, camera, tileIndexBuffer);
 

@@ -1073,6 +1073,66 @@ void testTileSkirt()
     "west skirt triangle faces outward from the tile");
 }
 
+void testTileNormals()
+{
+  // Displaced-surface normals: a ramp rising 10 m per texel east must tilt the surface normal
+  // west of the geodetic normal, and the tilt must match the slope of the generated positions.
+  const NodeCoords tile = node(15, 16384, 16384); // equatorial tile, ~1.2 km wide
+  const ECEFCoords tileCenter = tileToECEF(tile.level, tile.x + 0.5, tile.y + 0.5);
+  std::vector<gpu::Vertex> flat(NUM_VERTICES_PER_TILE);
+  std::vector<gpu::Vertex> ramped(NUM_VERTICES_PER_TILE);
+  generateTileVertices(tile, tileCenter, flat, nullptr, 0.0);
+
+  HeightfieldTile field;
+  field.heights.resize(HEIGHTFIELD_VALUE_COUNT);
+  for (std::uint32_t y = 0; y < HEIGHTFIELD_RESOLUTION; ++y)
+  {
+    for (std::uint32_t x = 0; x < HEIGHTFIELD_RESOLUTION; ++x)
+    {
+      field.heights[y * HEIGHTFIELD_RESOLUTION + x] = static_cast<float>(x) * 10.0f;
+    }
+  }
+  const HeightfieldSampler sampler{&field, calculateTileUVTransform(tile, tile)};
+  generateTileVertices(tile, tileCenter, ramped, &sampler, 0.0);
+
+  // Center grid vertex and its east/west grid neighbors (the normal's central-difference pair).
+  const std::size_t centerRow = 8 * (GRID_RESOLUTION + 1);
+  const gpu::Vertex& centerFlat = flat[centerRow + 8];
+  const gpu::Vertex& centerRamped = ramped[centerRow + 8];
+  const gpu::Vertex& flatEast = flat[centerRow + 9];
+  const gpu::Vertex& flatWest = flat[centerRow + 7];
+  const gpu::Vertex& rampedEast = ramped[centerRow + 9];
+  const gpu::Vertex& rampedWest = ramped[centerRow + 7];
+
+  const double coordx = static_cast<double>(tile.x);
+  const double coordy = static_cast<double>(tile.y);
+  const double n = glm::pow(2.0, tile.level);
+  const double v = 0.5;
+  const double u = 0.5;
+  const double lat = glm::atan(glm::sinh(PI * (1.0 - 2.0 * (coordy + v) / n)));
+  const double lon = ((coordx + u) / n) * 2.0 * PI - PI;
+  const glm::dvec3 geodetic = geodeticNormal(lat, lon);
+
+  const glm::dvec3 flatNormal = glm::normalize(glm::dvec3(centerFlat.normal));
+  expect(glm::dot(flatNormal, geodetic) > 0.999, "flat geometry keeps ellipsoid-aligned normals");
+
+  const glm::dvec3 rampedNormal = glm::normalize(glm::dvec3(centerRamped.normal));
+  // Expected tilt derived from the generated geometry: rise over run on the central-difference pair.
+  const glm::dvec3 eastStep = glm::dvec3(flatEast.position) - glm::dvec3(flatWest.position);
+  const double run = glm::length(eastStep);
+  const double rise = glm::dot(glm::dvec3(rampedEast.position) - glm::dvec3(rampedWest.position), geodetic);
+  const double expectedDot = run / std::sqrt(run * run + rise * rise);
+  expect(
+    std::abs(glm::dot(rampedNormal, geodetic) - expectedDot) < 0.05,
+    "ramped normal tilts to match the displaced-surface slope");
+  const glm::dvec3 tangential = rampedNormal - geodetic * glm::dot(rampedNormal, geodetic);
+  const glm::dvec3 eastUnit = eastStep / run;
+  expect(
+    glm::dot(tangential, eastUnit) < -0.5 * glm::length(tangential),
+    "ramp rising east tilts the normal west");
+}
+
+
 void testElevationSourceResolution()
 {
   TileAssetStore<HeightfieldTile> assets;
@@ -1084,34 +1144,26 @@ void testElevationSourceResolution()
     expect(generation.has_value(), "resolution test begins a request");
     assets.makeResident(coords, *generation, real, 1);
   };
-  const auto makeZero = [&assets](const NodeCoords& coords) {
-    const auto generation = assets.beginRequest(coords, 0);
-    expect(generation.has_value(), "resolution test begins a zero request");
-    assets.makeResident(coords, *generation, makeZeroHeightfield(), 1);
-  };
 
   // Real data at the leaf: used directly.
   const NodeCoords leaf = node(3, 1, 1);
   makeReal(leaf);
   expect(resolveElevationSource(assets, leaf) == leaf, "real leaf elevation is used directly");
 
-  // No-data leaf: 0 m must not be baked from the zero-filled record; the deepest real ancestor wins.
+  // A 404/missing tile is NOT resident (it is a retryable gap), so resolveElevationSource skips it
+  // and walks up to the deepest resident real ancestor.
   const NodeCoords missingLeaf = node(3, 2, 2);
-  makeZero(missingLeaf);
   makeReal(node(2, 1, 1));
   makeReal(node(1, 0, 0));
   expect(
     resolveElevationSource(assets, missingLeaf) == node(2, 1, 1),
-    "no-data leaf resolves up to the deepest real ancestor");
+    "missing leaf resolves up to the deepest resident real ancestor");
 
-  // A fully no-data chain carries no source: flat fallback mesh.
-  const NodeCoords allZeroLeaf = node(3, 6, 6);
-  makeZero(allZeroLeaf);
-  makeZero(node(2, 3, 3));
-  makeZero(node(1, 1, 1));
+  // A fully absent chain (no resident records at all) carries no source: flat fallback mesh.
+  const NodeCoords allAbsentLeaf = node(3, 6, 6);
   expect(
-    !resolveElevationSource(assets, allZeroLeaf).has_value(),
-    "fully no-data chain resolves to no elevation source");
+    !resolveElevationSource(assets, allAbsentLeaf).has_value(),
+    "fully absent chain resolves to no elevation source");
 }
 
 void testElevationStreamer()
@@ -1168,22 +1220,24 @@ void testElevationStreamer()
 
   const std::array<TileRequest, 1> missingRequest{TileRequest{node(2, 0, 0), TileRequestClass::Fallback, 0.0}};
   streamer.submit(missingRequest, now());
-  const bool zeroFilled = waitUntil(
+  const bool missingHandled = waitUntil(
     [&]
     {
       streamer.drainResults(frame++, now());
-      return streamer.assets().isResident(node(2, 0, 0));
+      return streamer.assets().state(node(2, 0, 0)) != TileAssetState::InFlight;
     },
     5s);
-  expect(zeroFilled, "missing elevation tile becomes resident sea level");
-  const HeightfieldTile* zero = streamer.heightfield(node(2, 0, 0));
+  expect(missingHandled, "missing elevation tile is handled");
   expect(
-    zero != nullptr && std::all_of(zero->heights.begin(), zero->heights.end(), [](float h) { return h == 0.0f; }),
-    "404 heightfield is all zeros");
+    !streamer.assets().isResident(node(2, 0, 0)),
+    "404 elevation tile is never made resident (it is a coverage gap, not sea level)");
+  expect(
+    streamer.assets().state(node(2, 0, 0)) == TileAssetState::CoolingDown,
+    "404 elevation tile becomes a retryable cooldown");
   const ElevationStreamerStats stats = streamer.stats();
   expect(
-    stats.zeroFilled == 1 && stats.notFound == 1 && stats.failures == 0,
-    "404 counts as zero-filled sea level, never a failure");
+    stats.notFound == 1 && stats.failures == 1 && stats.loaded == 1,
+    "404 counts as a retryable miss, not a loaded sea level");
   streamer.stop();
 }
 
@@ -1248,7 +1302,8 @@ void testFlyby()
   // eskisehir_terrarium fixtures (no auth, offline cache), rebuilding displaced
   // geometry as sources arrive. Measured 2026-08 (elevation fixtures present):
   // ≈16.3k imagery tiles loaded (1,024 resident), 248 terrarium heightfields
-  // loaded + 205 zero-filled (404 → sea level), whole binary ≈36 s.
+  // loaded with 404s treated as retryable coverage gaps (upsampled from the real
+  // ancestor, never baked as 0 m), whole binary ≈36 s.
   constexpr double kMinLat = 39.740466;
   constexpr double kMaxLat = 39.81863;
   constexpr double kMinLon = 30.467101;
@@ -1356,6 +1411,7 @@ int main()
   testTerrarium();
   testTileDisplacement();
   testTileSkirt();
+  testTileNormals();
   testElevationSourceResolution();
   testElevationStreamer();
   testDecodePool();

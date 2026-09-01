@@ -12,7 +12,7 @@ struct Plane
   double distance;
 };
 
-static constexpr Plane createPlane(const glm::dvec3& normal, const glm::dvec3& point)
+constexpr Plane createPlane(const glm::dvec3& normal, const glm::dvec3& point)
 {
   Plane plane;
   plane.normal = normal;
@@ -22,7 +22,7 @@ static constexpr Plane createPlane(const glm::dvec3& normal, const glm::dvec3& p
 
 using Frustum = std::array<Plane, 5>;
 
-static constexpr Frustum createFrustum(const Camera& camera)
+constexpr Frustum createFrustum(const Camera& camera)
 {
   // 1. Compute orthogonal camera local axes
   glm::dvec3 front = camera.getFront();
@@ -67,7 +67,7 @@ struct BoundingSphere
   double radius;
 };
 
-static constexpr bool isOccludedByFrustum(const Frustum frustum, const BoundingSphere sphere)
+constexpr bool isOccludedByFrustum(const Frustum frustum, const BoundingSphere sphere)
 {
   for (const Plane& plane : frustum)
   {
@@ -83,13 +83,13 @@ static constexpr bool isOccludedByFrustum(const Frustum frustum, const BoundingS
 
 namespace Ellipsoid
 {
-static constexpr glm::dvec3 radii{SEMI_MAJOR, SEMI_MAJOR, SEMI_MINOR};
-static constexpr glm::dvec3 invRadii = 1.0 / radii;
+constexpr glm::dvec3 radii{SEMI_MAJOR, SEMI_MAJOR, SEMI_MINOR};
+constexpr glm::dvec3 invRadii = 1.0 / radii;
 
-static constexpr glm::dvec3 scaleToUnitSphere(const glm::dvec3& point) { return point * invRadii; }
+constexpr glm::dvec3 scaleToUnitSphere(const glm::dvec3& point) { return point * invRadii; }
 } // namespace Ellipsoid
 
-static constexpr bool isOccludedByHorizon(const glm::dvec3& cameraPosition, const glm::dvec3& occlusionPoint)
+constexpr bool isOccludedByHorizon(const glm::dvec3& cameraPosition, const glm::dvec3& occlusionPoint)
 {
   const auto cameraPositionScaled = Ellipsoid::scaleToUnitSphere(cameraPosition);
 
@@ -110,7 +110,7 @@ static constexpr bool isOccludedByHorizon(const glm::dvec3& cameraPosition, cons
   return isOccluded;
 }
 
-static constexpr bool isOccluded(
+constexpr bool isOccluded(
   const glm::dvec3& cameraPosition,
   const Frustum& frustum,
   const BoundingSphere& sphere,

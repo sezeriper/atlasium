@@ -5,7 +5,6 @@
 #include "tile_generator.hpp"
 #include "tile_streaming_types.hpp"
 
-#define GLM_ENABLE_EXPERIMENTAL
 #include <glm/gtx/norm.hpp>
 
 #include <cassert>
@@ -32,6 +31,24 @@ static double computeScreenSpaceError(double geometricErrorMeters, double distan
     / (glm::max(distanceMeters, MIN_DISTANCE_METERS) * sseDenominator);
 }
 
+struct LooseCullingVolume
+{
+  BoundingSphere sphere;        // unpadded loose sphere; SSE refinement math must use this one
+  BoundingSphere paddedSphere;  // sphere + TERRAIN_MAX_HEIGHT_METERS: displaced peaks stay visible
+  glm::dvec3 horizonCullingPoint;
+};
+
+// Shared culling volume for a quadtree node. Only occlusion tests use paddedSphere — padding the
+// SSE inputs would over-refine.
+LooseCullingVolume looseCullingVolume(NodeCoords coords)
+{
+  const BoundingSphere sphere = generateBoundingSphereLoose(coords.level, coords.x, coords.y);
+  return {
+    sphere,
+    {sphere.position, sphere.radius + TERRAIN_MAX_HEIGHT_METERS},
+    generateHorizonCullingPointLoose(sphere)};
+}
+
 } // namespace
 
 std::vector<NodeCoords> TileLodSelector::selectVisibleLeaves(const Camera& camera) const
@@ -54,20 +71,16 @@ std::vector<NodeCoords> TileLodSelector::selectVisibleLeaves(const Camera& camer
         return true;
       }
 
-      const BoundingSphere boundingSphere = generateBoundingSphereLoose(coords.level, coords.x, coords.y);
-      const glm::dvec3 horizonCullingPoint = generateHorizonCullingPointLoose(boundingSphere);
-      // Displaced terrain can rise up to TERRAIN_MAX_HEIGHT_METERS above the loose sphere; pad culling
-      // so peaks stay in view. SSE refinement math keeps the unpadded sphere: padding it would over-refine.
-      const BoundingSphere cullingSphere{boundingSphere.position, boundingSphere.radius + TERRAIN_MAX_HEIGHT_METERS};
-      if (isOccluded(cameraPosition, frustum, cullingSphere, horizonCullingPoint))
+      const LooseCullingVolume volume = looseCullingVolume(coords);
+      if (isOccluded(cameraPosition, frustum, volume.paddedSphere, volume.horizonCullingPoint))
       {
         return false;
       }
 
       // TileBoundingSphere.distanceToCamera: distance to the nearest point of the sphere; 0 = inside → hard refine.
       const double distance =
-        glm::max(0.0, glm::distance(cameraPosition, boundingSphere.position) - boundingSphere.radius);
-      const double geometricError = tileGeometricError(boundingSphere.radius);
+        glm::max(0.0, glm::distance(cameraPosition, volume.sphere.position) - volume.sphere.radius);
+      const double geometricError = tileGeometricError(volume.sphere.radius);
       return computeScreenSpaceError(geometricError, distance, camera) > MAX_SCREEN_SPACE_ERROR_PX;
     });
 
@@ -80,10 +93,8 @@ std::vector<NodeCoords> TileLodSelector::selectVisibleLeaves(const Camera& camer
         return;
       }
 
-      const BoundingSphere boundingSphere = generateBoundingSphereLoose(coords.level, coords.x, coords.y);
-      const glm::dvec3 horizonCullingPoint = generateHorizonCullingPointLoose(boundingSphere);
-      const BoundingSphere cullingSphere{boundingSphere.position, boundingSphere.radius + TERRAIN_MAX_HEIGHT_METERS};
-      if (!isOccluded(cameraPosition, frustum, cullingSphere, horizonCullingPoint))
+      const LooseCullingVolume volume = looseCullingVolume(coords);
+      if (!isOccluded(cameraPosition, frustum, volume.paddedSphere, volume.horizonCullingPoint))
       {
         leaves.push_back(coords);
       }

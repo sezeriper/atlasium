@@ -234,10 +234,8 @@ bool TileDecodePool::trySubmit(TileLoadRequest request)
 
   if (!requests_.tryPush(std::move(request)))
   {
-    droppedRequests_.fetch_add(1, std::memory_order_relaxed);
     return false;
   }
-  submitted_.fetch_add(1, std::memory_order_relaxed);
   return true;
 }
 
@@ -264,14 +262,6 @@ void TileDecodePool::workerLoop(std::stop_token stopToken)
       break;
     }
     TileLoadResult result = decodeTile(decompressor, *request);
-    if (result.ok())
-    {
-      successes_.fetch_add(1, std::memory_order_relaxed);
-    }
-    else
-    {
-      failures_.fetch_add(1, std::memory_order_relaxed);
-    }
     if (!results_.pushBlocking(std::move(result), stopToken))
     {
       break;

@@ -27,7 +27,6 @@ SDL_AppResult App::init()
     allocator.init(renderer.getDevice().getPtr());
 
     GeoCoords startCoords{39.811124, 30.528396};
-    // camera.position = geoToECEF(startCoords, 1'000'000.0);
     camera.position = geoToECEF(startCoords);
     camera.up = getSurfaceNormal(startCoords);
     int pixelWidth = 0;
@@ -86,6 +85,7 @@ SDL_AppResult App::init()
     SDL_Log("Elevation attribution: %s", TERRARIUM_ATTRIBUTION_TEXT.data());
   }
 
+  lastFrame_ = now();
   return SDL_APP_CONTINUE;
 }
 
@@ -132,6 +132,12 @@ SDL_AppResult App::handleEvent(SDL_Event* event)
     renderer.toggleDebugSpheres();
     return SDL_APP_CONTINUE;
   }
+  if (event->type == SDL_EVENT_KEY_DOWN && event->key.scancode == SDL_SCANCODE_Q && !event->key.repeat)
+  {
+    const bool relative = SDL_GetWindowRelativeMouseMode(window.getPtr());
+    SDL_SetWindowRelativeMouseMode(window.getPtr(), !relative);
+    return SDL_APP_CONTINUE;
+  }
   if (overlay.handleEvent(*event))
   {
     return SDL_APP_CONTINUE;
@@ -156,26 +162,17 @@ SDL_AppResult App::handleEvent(SDL_Event* event)
   return SDL_APP_CONTINUE;
 }
 
-SDL_AppResult App::update(float dt)
+SDL_AppResult App::update()
 {
+  const TimePoint current = now();
+  const float dt = static_cast<float>(toSeconds(current - lastFrame_));
+  lastFrame_ = current;
+
   // Keep the camera's up vector aligned with the surface normal as it moves around the globe.
   camera.up = getSurfaceNormal(ecefToGeo(camera.position));
 
   const bool* keyStates = SDL_GetKeyboardState(NULL);
   camera.updateKeyboard(dt, keyStates);
-
-  // release the mouse if ESC is pressed
-  if (keyStates[SDL_SCANCODE_Q])
-  {
-    if (SDL_GetWindowRelativeMouseMode(window.getPtr()) == true)
-    {
-      SDL_SetWindowRelativeMouseMode(window.getPtr(), false);
-    }
-    else
-    {
-      SDL_SetWindowRelativeMouseMode(window.getPtr(), true);
-    }
-  }
 
   tileManager.update(camera, now());
   overlay.update();

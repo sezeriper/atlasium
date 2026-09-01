@@ -30,11 +30,6 @@ public:
 
   std::size_t queuedRequestCount() const;
   std::size_t queuedResultCount() const;
-  std::uint64_t submittedCount() const { return submitted_.load(std::memory_order_relaxed); }
-  std::uint64_t successCount() const { return successes_.load(std::memory_order_relaxed); }
-  std::uint64_t failureCount() const { return failures_.load(std::memory_order_relaxed); }
-  std::uint64_t droppedRequestCount() const { return droppedRequests_.load(std::memory_order_relaxed); }
-
   static std::size_t defaultWorkerCount();
 
 private:
@@ -49,10 +44,6 @@ private:
   BoundedQueue<TileLoadRequest> requests_;
   BoundedQueue<TileLoadResult> results_;
 
-  std::atomic<std::uint64_t> submitted_{0};
-  std::atomic<std::uint64_t> successes_{0};
-  std::atomic<std::uint64_t> failures_{0};
-  std::atomic<std::uint64_t> droppedRequests_{0};
 };
 
 } // namespace atl

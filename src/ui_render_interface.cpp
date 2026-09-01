@@ -1,7 +1,7 @@
 #include "ui_render_interface.hpp"
 
 #include "gpu/allocator.hpp"
-#include "gpu/pipeline.hpp"
+#include "gpu/shader_compile.hpp"
 #include "utils.hpp"
 
 #include <algorithm>
@@ -33,9 +33,9 @@ SDL_AppResult RenderInterface::init(SDL_GPUDevice* device, SDL_Window* window, g
   allocator_ = allocator;
 
   SDL_GPUShader* vertexShader =
-    createShader(device_, contentRoot() / "shaders" / "ui.vert.hlsl", SDL_SHADERCROSS_SHADERSTAGE_VERTEX);
+    gpu::compileShaderFromFile(device_, contentRoot() / "shaders" / "ui.vert.hlsl", SDL_SHADERCROSS_SHADERSTAGE_VERTEX);
   SDL_GPUShader* fragmentShader =
-    createShader(device_, contentRoot() / "shaders" / "ui.frag.hlsl", SDL_SHADERCROSS_SHADERSTAGE_FRAGMENT);
+    gpu::compileShaderFromFile(device_, contentRoot() / "shaders" / "ui.frag.hlsl", SDL_SHADERCROSS_SHADERSTAGE_FRAGMENT);
   if (vertexShader == nullptr || fragmentShader == nullptr)
   {
     return SDL_APP_FAILURE;
@@ -146,7 +146,7 @@ SDL_AppResult RenderInterface::init(SDL_GPUDevice* device, SDL_Window* window, g
     return SDL_APP_FAILURE;
   }
 
-  const gpu::TextureHandle whiteHandle{whiteTexture_, 4, 1, 1};
+  const gpu::TextureHandle whiteHandle{whiteTexture_, 4, 1, 1, 1};
   const std::span<std::byte> whitePixels = allocator_->allocateTexture(whiteHandle);
   if (whitePixels.size() != 4)
   {

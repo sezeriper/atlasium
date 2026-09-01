@@ -3,6 +3,8 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_gpu.h>
 
+#include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -23,6 +25,7 @@ struct TextureHandle
   Uint32 size;
   Uint32 width;
   Uint32 height;
+  Uint32 numLevels;
 };
 
 class Allocator
@@ -108,6 +111,17 @@ public:
     }
 
     SDL_EndGPUCopyPass(copyPass);
+
+    // Textures are uploaded at mip level 0; finish the chain outside the copy
+    // pass, in the same submission, so the mips are generated after the upload.
+    for (const auto& copy : pendingTextureCopies)
+    {
+      if (copy.destinationTexture.numLevels > 1)
+      {
+        SDL_GenerateMipmapsForGPUTexture(commandBuffer, copy.destinationTexture.texture);
+      }
+    }
+
     SDL_SubmitGPUCommandBuffer(commandBuffer);
 
     activeChunkIndex = -1;
@@ -130,7 +144,6 @@ public:
       return {NULL, 0};
     }
 
-    // buffersToRelease.push_back(buffer);
     return {buffer, size};
   }
 
@@ -147,30 +160,30 @@ public:
       return {NULL, 0};
     }
 
-    // buffersToRelease.push_back(buffer);
     return {buffer, size};
   }
 
   TextureHandle createTexture(Uint32 width, Uint32 height)
   {
+    const Uint32 numLevels = mipLevelCount(width, height);
     SDL_GPUTextureCreateInfo textureCreateInfo{
       .type = SDL_GPU_TEXTURETYPE_2D,
       .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB,
-      .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER,
+      // COLOR_TARGET is required by SDL_GenerateMipmapsForGPUTexture.
+      .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,
       .width = width,
       .height = height,
       .layer_count_or_depth = 1,
-      .num_levels = 1,
+      .num_levels = numLevels,
     };
     SDL_GPUTexture* gpuTexture = SDL_CreateGPUTexture(device, &textureCreateInfo);
     if (gpuTexture == NULL)
     {
       SDL_Log("CreateGPUTexture failed: %s", SDL_GetError());
-      return {NULL, 0, 0};
+      return {NULL, 0, 0, 0};
     }
 
-    // texturesToRelease.push_back(gpuTexture);
-    return {gpuTexture, width * height * 4, width, height};
+    return {gpuTexture, width * height * 4, width, height, numLevels};
   }
 
   /**
@@ -200,6 +213,12 @@ public:
 
 private:
   SDL_GPUDevice* device = NULL;
+
+  // Full mip chain down to 1x1: 256x256 -> 9 levels.
+  static Uint32 mipLevelCount(Uint32 width, Uint32 height)
+  {
+    return static_cast<Uint32>(std::bit_width(std::max(width, height)));
+  }
 
   static constexpr Uint32 TRANSFER_BUFFER_ALLOCATION_SIZE = 64 * 1024 * 1024;
   Uint32 availableMemorySize = 0;
@@ -281,5 +300,6 @@ private:
     return std::span<std::byte>(transferChunks[activeChunkIndex].mappedMemory + outAllocatedOffset, size);
   }
 };
+
 } // namespace gpu
 } // namespace atl

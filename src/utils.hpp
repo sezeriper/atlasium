@@ -1,7 +1,5 @@
 #pragma once
 
-// #include "time.hpp"
-
 #include <SDL3/SDL.h>
 
 #include <filesystem>
@@ -29,7 +27,7 @@ inline const std::filesystem::path& contentRoot()
   return root;
 }
 
-static inline std::string loadFileText(const std::filesystem::path& path)
+inline std::string loadFileText(const std::filesystem::path& path)
 {
   std::ifstream file(path, std::ios::binary | std::ios::ate | std::ios::in);
   if (!file.is_open())

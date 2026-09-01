@@ -1,7 +1,6 @@
 #include "elevation_streamer.hpp"
 
 #include "time.hpp"
-#include "utils.hpp"
 
 #include <utility>
 
@@ -10,26 +9,17 @@ namespace atl
 
 void ElevationStreamer::init(std::size_t workerCount, TileFetchConfig fetchConfig)
 {
-  if (fetchConfig.cacheRoot.empty())
-  {
-    fetchConfig.cacheRoot = contentRoot() / "tiles" / "terrarium_cache";
-  }
-  decodePool_.init(workerCount);
-  fetchPool_.init(std::move(fetchConfig));
+  initPools(workerCount, std::move(fetchConfig), "terrarium_cache");
 }
 
 void ElevationStreamer::start()
 {
-  decodePool_.start();
-  fetchPool_.start();
+  startPools();
 }
 
 void ElevationStreamer::stop()
 {
-  fetchPool_.stop();
-  decodePool_.stop();
-  deferredResult_.reset();
-  assets_.clear([](const HeightfieldTile&) {});
+  stopPools([](const HeightfieldTile&) {});
 }
 
 void ElevationStreamer::drainResults(std::uint64_t frame, TimePoint now)
@@ -40,52 +30,16 @@ void ElevationStreamer::drainResults(std::uint64_t frame, TimePoint now)
 
 void ElevationStreamer::drainFetchResults(std::uint64_t frame, TimePoint now)
 {
-  // Fetch stage: pull fetch results, forward PNGs to the decode pool; 404 is data (sea level).
-  for (std::size_t i = 0; i < MAX_FETCH_RESULTS_PER_FRAME; ++i)
-  {
-    auto fetched = fetchPool_.tryPopResult();
-    if (!fetched.has_value())
+  StreamerCore<HeightfieldTile>::drainFetchStage(
+    frame,
+    now,
+    [this, now](TileFetchResult&& fetched, std::uint64_t)
     {
-      break;
-    }
-    if (!assets_.acceptsResult(fetched->coords, fetched->generation))
-    {
-      ++staleResults_;
-      continue;
-    }
-    if (!fetched->ok())
-    {
-      if (fetched->error == TileFetchError::NotFound)
-      {
-        // No data (ocean or missing) is sea level: resident immediately, never a retry cooldown.
-        const std::uint64_t protectedSinceFrame = frame > 0 ? frame - 1 : 0;
-        if (assets_.evictToFit(
-              MAX_RESIDENT_HEIGHTFIELD_BYTES,
-              HEIGHTFIELD_BYTES,
-              protectedSinceFrame,
-              [](const HeightfieldTile&) {}))
-        {
-          assets_.makeResident(fetched->coords, fetched->generation, makeZeroHeightfield(), frame);
-          ++zeroFilled_;
-        }
-        else
-        {
-          assets_.markFailed(fetched->coords, fetched->generation, retryAtFor(fetched->error, now));
-          ++failures_;
-        }
-        continue;
-      }
-      ++failures_;
-      assets_.markFailed(fetched->coords, fetched->generation, retryAtFor(fetched->error, now));
-      continue;
-    }
-    if (!decodePool_.trySubmit(
-          {.coords = fetched->coords, .generation = fetched->generation, .path = std::move(fetched->path)}))
-    {
-      assets_.cancelRequest(fetched->coords, fetched->generation);
-      ++queueDrops_;
-    }
-  }
+      // A terrarium 404 is a coverage gap ("no tile at this zoom"), not necessarily ocean. Treat it
+      // as a retryable miss rather than a permanent sea-level source: the mesh resolves the deepest
+      // real ancestor instead of baking 0 m, and the tile stays requestable after a cooldown.
+      noteFetchFailure(fetched.coords, fetched.generation, fetched.error, now);
+    });
 }
 
 void ElevationStreamer::drainDecodeResults(std::uint64_t frame, TimePoint now)
@@ -116,34 +70,16 @@ void ElevationStreamer::drainDecodeResults(std::uint64_t frame, TimePoint now)
 
 ElevationStreamerStats ElevationStreamer::stats() const
 {
-  ElevationStreamerStats stats{
-    .submitted = submitted_,
-    .loaded = loaded_,
-    .failures = failures_,
-    .queueDrops = queueDrops_,
-    .staleResults = staleResults_,
-    .zeroFilled = zeroFilled_,
-    .outstanding = assets_.inFlightCount(),
-    .resident = assets_.residentCount(),
-    .residentBytes = assets_.residentBytes(),
-  };
-  fillFetchStats(stats);
+  ElevationStreamerStats stats{.residentBytes = assets_.residentBytes()};
+  fillCommonStats(stats);
   return stats;
 }
 
 ElevationStreamer::ProcessOutcome ElevationStreamer::processResult(
   TileLoadResult&& result, std::uint64_t frame, TimePoint now)
 {
-  if (!assets_.acceptsResult(result.coords, result.generation))
+  if (consumeStaleOrFailedResult(result, now))
   {
-    ++staleResults_;
-    return ProcessOutcome::Consumed;
-  }
-
-  if (!result.ok())
-  {
-    assets_.markFailed(result.coords, result.generation, retryAtFor(TileFetchError::Network, now));
-    ++failures_;
     return ProcessOutcome::Consumed;
   }
 

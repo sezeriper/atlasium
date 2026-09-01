@@ -9,7 +9,7 @@ namespace atl
 using TimePoint = Uint64;
 using Duration = Uint64;
 
-static const double frequency = static_cast<double>(SDL_GetPerformanceFrequency());
+inline const double frequency = static_cast<double>(SDL_GetPerformanceFrequency());
 
 static inline TimePoint now() { return SDL_GetPerformanceCounter(); }
 

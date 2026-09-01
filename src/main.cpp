@@ -19,7 +19,6 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
   }
   *appstate = app;
 
-  app->lastFrame = atl::now();
   return SDL_APP_CONTINUE;
 }
 
@@ -34,6 +33,16 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
   return SDL_APP_CONTINUE;
 }
 
+static SDL_AppResult propagateStage(SDL_AppResult result, const char* stage)
+{
+  if (result == SDL_APP_CONTINUE)
+  {
+    return SDL_APP_CONTINUE;
+  }
+  SDL_Log(result == SDL_APP_SUCCESS ? "AppIterate %s requested quit" : "AppIterate %s failed", stage);
+  return result;
+}
+
 static atl::TimePoint lastFpsLog = 0;
 static Uint64 frameCount = 0;
 SDL_AppResult SDL_AppIterate(void* appstate)
@@ -41,39 +50,22 @@ SDL_AppResult SDL_AppIterate(void* appstate)
   auto* app = static_cast<atl::App*>(appstate);
 
   const atl::TimePoint now = atl::now();
-  const atl::Duration dt = now - app->lastFrame;
-  app->lastFrame = now;
 
   if (atl::toSeconds(now - lastFpsLog) >= 1.0 && frameCount != 0)
   {
-    double fps = static_cast<double>(frameCount) / atl::toSeconds(now - lastFpsLog);
-    SDL_Log("FPS: %.2f", fps);
+    SDL_Log("FPS: %.2f", static_cast<double>(frameCount) / atl::toSeconds(now - lastFpsLog));
     lastFpsLog = now;
     frameCount = 0;
   }
 
-  SDL_AppResult result = app->update(atl::toSeconds(dt));
-  if (result != SDL_APP_CONTINUE)
+  SDL_AppResult result = propagateStage(app->update(), "update");
+  if (result == SDL_APP_CONTINUE)
   {
-    if (result == SDL_APP_SUCCESS)
-    {
-      SDL_Log("AppIterate update requested quit");
-      return SDL_APP_SUCCESS;
-    }
-    SDL_Log("AppIterate update failed");
-    return SDL_APP_FAILURE;
+    result = propagateStage(app->draw(), "draw");
   }
-
-  result = app->draw();
   if (result != SDL_APP_CONTINUE)
   {
-    if (result == SDL_APP_SUCCESS)
-    {
-      SDL_Log("AppIterate draw requested quit");
-      return SDL_APP_SUCCESS;
-    }
-    SDL_Log("AppIterate draw failed");
-    return SDL_APP_FAILURE;
+    return result;
   }
 
   ++frameCount;

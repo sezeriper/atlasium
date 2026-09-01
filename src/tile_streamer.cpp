@@ -1,7 +1,6 @@
 #include "tile_streamer.hpp"
 
 #include "time.hpp"
-#include "utils.hpp"
 
 #include <cassert>
 #include <cstring>
@@ -15,65 +14,26 @@ void TileStreamer::init(gpu::Allocator* allocator, std::size_t workerCount, Tile
   assert(allocator != nullptr);
   assert(allocator_ == nullptr);
   allocator_ = allocator;
-  if (fetchConfig.cacheRoot.empty())
-  {
-    fetchConfig.cacheRoot = contentRoot() / "tiles" / "mapbox_cache";
-  }
-  decodePool_.init(workerCount);
-  fetchPool_.init(std::move(fetchConfig));
+  initPools(workerCount, std::move(fetchConfig), "mapbox_cache");
 }
 
 void TileStreamer::start()
 {
   assert(allocator_ != nullptr);
-  decodePool_.start();
-  fetchPool_.start();
+  startPools();
 }
 
 void TileStreamer::stop()
 {
   assert(allocator_ != nullptr);
-  fetchPool_.stop();
-  decodePool_.stop();
-  deferredResult_.reset();
-  assets_.clear([this](gpu::TextureHandle texture) { releaseTexture(texture); });
+  stopPools([this](gpu::TextureHandle texture) { releaseTexture(texture); });
 }
 
 void TileStreamer::drainResults(std::uint64_t frame, TimePoint now)
 {
   assert(allocator_ != nullptr);
-  drainFetchResults(now);
+  drainFetchStage(frame, now, [this, now](TileFetchResult&& fetched, std::uint64_t) { noteFetchFailure(fetched.coords, fetched.generation, fetched.error, now); });
   drainDecodeResults(frame, now);
-}
-
-void TileStreamer::drainFetchResults(TimePoint now)
-{
-  // Fetch stage: pull fetch results, forward them to the decode pool.
-  for (std::size_t i = 0; i < MAX_FETCH_RESULTS_PER_FRAME; ++i)
-  {
-    auto fetched = fetchPool_.tryPopResult();
-    if (!fetched.has_value())
-    {
-      break;
-    }
-    if (!assets_.acceptsResult(fetched->coords, fetched->generation))
-    {
-      ++staleResults_;
-      continue;
-    }
-    if (!fetched->ok())
-    {
-      ++failures_;
-      assets_.markFailed(fetched->coords, fetched->generation, retryAtFor(fetched->error, now));
-      continue;
-    }
-    if (!decodePool_.trySubmit(
-          {.coords = fetched->coords, .generation = fetched->generation, .path = std::move(fetched->path)}))
-    {
-      assets_.cancelRequest(fetched->coords, fetched->generation);
-      ++queueDrops_;
-    }
-  }
 }
 
 void TileStreamer::drainDecodeResults(std::uint64_t frame, TimePoint now)
@@ -128,33 +88,15 @@ void TileStreamer::submit(std::span<const TileRequest> requests, TimePoint now)
 TileStreamerStats TileStreamer::stats() const
 {
   assert(allocator_ != nullptr);
-  TileStreamerStats stats{
-    .submitted = submitted_,
-    .loaded = loaded_,
-    .failures = failures_,
-    .queueDrops = queueDrops_,
-    .staleResults = staleResults_,
-    .uploadFailures = uploadFailures_,
-    .outstanding = assets_.inFlightCount(),
-    .resident = assets_.residentCount(),
-    .textureBytes = assets_.residentBytes(),
-  };
-  fillFetchStats(stats);
+  TileStreamerStats stats{.uploadFailures = uploadFailures_, .textureBytes = assets_.residentBytes()};
+  fillCommonStats(stats);
   return stats;
 }
 
 TileStreamer::ProcessOutcome TileStreamer::processResult(TileLoadResult&& result, std::uint64_t frame, TimePoint now)
 {
-  if (!assets_.acceptsResult(result.coords, result.generation))
+  if (consumeStaleOrFailedResult(result, now))
   {
-    ++staleResults_;
-    return ProcessOutcome::Consumed;
-  }
-
-  if (!result.ok())
-  {
-    assets_.markFailed(result.coords, result.generation, retryAtFor(TileFetchError::Network, now));
-    ++failures_;
     return ProcessOutcome::Consumed;
   }
 

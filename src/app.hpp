@@ -18,10 +18,8 @@ public:
   SDL_AppResult init();
   void cleanup();
   SDL_AppResult handleEvent(SDL_Event* event);
-  SDL_AppResult update(float dt);
+  SDL_AppResult update();
   SDL_AppResult draw();
-
-  TimePoint lastFrame{};
 
 private:
   Window window;
@@ -31,6 +29,7 @@ private:
 
   FPSCamera camera;
   entt::registry registry;
+  TimePoint lastFrame_ = 0;
 
   TileManager tileManager;
 };
