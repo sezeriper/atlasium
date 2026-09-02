@@ -57,6 +57,23 @@ inline ECEFCoords ellipsoidToECEF(double latRad, double lonRad, double heightMet
     (primeVerticalN * (1.0 - e2) + heightMeters) * sinLat};
 }
 
+// Geodetic (latitude, longitude) in degrees of an ECEF point: Bowring iteration, converges to
+// ~1e-12 rad in 4 steps. Inverse of geoToECEF on the ellipsoid surface.
+inline GeoCoords ecefToGeo(const ECEFCoords& p)
+{
+  constexpr double e2 = 1.0 - (SEMI_MINOR * SEMI_MINOR) / (SEMI_MAJOR * SEMI_MAJOR);
+  const double lon = std::atan2(p.y, p.x);
+  const double pxy = std::hypot(p.x, p.y);
+  double lat = std::atan2(p.z, pxy * (1.0 - e2));
+  for (int i = 0; i < 4; ++i)
+  {
+    const double sinLat = std::sin(lat);
+    const double primeVerticalN = SEMI_MAJOR / std::sqrt(1.0 - e2 * sinLat * sinLat);
+    lat = std::atan2(p.z + e2 * primeVerticalN * sinLat, pxy);
+  }
+  return {glm::degrees(lat), glm::degrees(lon)};
+}
+
 /**
  * Converts geographic coordinates (latitude and longitude) to ECEF (Earth-Centered, Earth-Fixed) coordinates.
  */

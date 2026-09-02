@@ -18,8 +18,6 @@ public:
       return SDL_APP_FAILURE;
     }
 
-    SDL_SetWindowRelativeMouseMode(window, true);
-
     return SDL_APP_CONTINUE;
   }
 

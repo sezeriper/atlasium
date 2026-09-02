@@ -5,9 +5,20 @@
 
 #include <cstdlib>
 
-#include <cmath>
-
 using namespace atl;
+
+SDL_FPoint App::toPixelCoordinates(float x, float y) const
+{
+  int logicalW = 0;
+  int logicalH = 0;
+  int pixelW = 0;
+  int pixelH = 0;
+  SDL_GetWindowSize(window.getPtr(), &logicalW, &logicalH);
+  SDL_GetWindowSizeInPixels(window.getPtr(), &pixelW, &pixelH);
+  const float sx = logicalW > 0 ? static_cast<float>(pixelW) / static_cast<float>(logicalW) : 1.0f;
+  const float sy = logicalH > 0 ? static_cast<float>(pixelH) / static_cast<float>(logicalH) : 1.0f;
+  return {x * sx, y * sy};
+}
 
 SDL_AppResult App::init()
 {
@@ -26,14 +37,17 @@ SDL_AppResult App::init()
 
     allocator.init(renderer.getDevice().getPtr());
 
-    GeoCoords startCoords{39.811124, 30.528396};
-    camera.position = geoToECEF(startCoords);
-    camera.up = geodeticNormal(glm::radians(startCoords.latitude), glm::radians(startCoords.longitude));
+    // Start over the Eskişehir fixture region: GE-style oblique 60° view (camera south of the
+    // target, looking north-up) at ~15 km altitude — terrain relief visible, streams quickly.
+    const GeoCoords startCoords{39.811124, 30.528396};
+    camera.target = geoToECEF(startCoords);
+    camera.distance = 30'000.0;
+    camera.tilt = glm::radians(60.0f);
     int pixelWidth = 0;
     int pixelHeight = 0;
     SDL_GetWindowSizeInPixels(window.getPtr(), &pixelWidth, &pixelHeight);
     camera.viewportHeight = static_cast<float>(pixelHeight);
-    camera.speed = 3000.0;
+    camera.update(0.0); // Establish the pose before the first frame.
 
     TileFetchConfig fetchConfig;
     const char* token = SDL_getenv("MAPBOX_ACCESS_TOKEN");
@@ -132,30 +146,51 @@ SDL_AppResult App::handleEvent(SDL_Event* event)
     renderer.toggleDebugSpheres();
     return SDL_APP_CONTINUE;
   }
-  if (event->type == SDL_EVENT_KEY_DOWN && event->key.scancode == SDL_SCANCODE_Q && !event->key.repeat)
-  {
-    const bool relative = SDL_GetWindowRelativeMouseMode(window.getPtr());
-    SDL_SetWindowRelativeMouseMode(window.getPtr(), !relative);
-    return SDL_APP_CONTINUE;
-  }
   if (overlay.handleEvent(*event))
   {
     return SDL_APP_CONTINUE;
   }
 
+  if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN || event->type == SDL_EVENT_MOUSE_BUTTON_UP)
+  {
+    const SDL_Keymod mods = SDL_GetModState();
+    const SDL_FPoint pixel = toPixelCoordinates(event->button.x, event->button.y);
+    camera.onMouseButton(
+      event->button.down,
+      event->button.button,
+      event->button.clicks,
+      pixel.x,
+      pixel.y,
+      (mods & SDL_KMOD_CTRL) != 0,
+      (mods & SDL_KMOD_SHIFT) != 0);
+    return SDL_APP_CONTINUE;
+  }
+
   if (event->type == SDL_EVENT_MOUSE_MOTION)
   {
-    const auto dtx = event->motion.xrel;
-    const auto dty = event->motion.yrel;
-    camera.updateMouse(dtx, dty);
+    const SDL_FPoint pixel = toPixelCoordinates(event->motion.x, event->motion.y);
+    camera.onMouseMotion(pixel.x, pixel.y);
+    return SDL_APP_CONTINUE;
+  }
+
+  if (event->type == SDL_EVENT_KEY_DOWN)
+  {
+    const SDL_Keymod mods = SDL_GetModState();
+    camera.onKeyDown(
+      event->key.scancode,
+      (mods & SDL_KMOD_SHIFT) != 0,
+      (mods & SDL_KMOD_CTRL) != 0,
+      (mods & SDL_KMOD_ALT) != 0,
+      (mods & SDL_KMOD_GUI) != 0);
     return SDL_APP_CONTINUE;
   }
 
   if (event->type == SDL_EVENT_MOUSE_WHEEL)
   {
-    constexpr float scrollFactor = 1.5f;
-    camera.speed *= std::pow(scrollFactor, event->wheel.y);
-    camera.speed = glm::clamp(camera.speed, 10.0, 1'000'000.0);
+    const SDL_FPoint pixel = toPixelCoordinates(event->wheel.mouse_x, event->wheel.mouse_y);
+    const SDL_Keymod mods = SDL_GetModState();
+    const bool shift = (mods & SDL_KMOD_SHIFT) != 0;
+    camera.onMouseWheel(event->wheel.y, pixel.x, pixel.y, event->wheel.integer_y, shift);
     return SDL_APP_CONTINUE;
   }
 
@@ -168,11 +203,7 @@ SDL_AppResult App::update()
   const float dt = static_cast<float>(toSeconds(current - lastFrame_));
   lastFrame_ = current;
 
-  // Keep the camera's up vector aligned with the surface normal as it moves around the globe.
-  camera.up = geodeticNormal(camera.position);
-
-  const bool* keyStates = SDL_GetKeyboardState(NULL);
-  camera.updateKeyboard(dt, keyStates);
+  camera.update(dt);
 
   tileManager.update(camera, now());
   overlay.update();

@@ -30,7 +30,7 @@ public:
   SDL_AppResult initDebugSphere(gpu::Allocator& allocator);
   void initTileIndexBuffer(gpu::Allocator& allocator);
 
-  SDL_AppResult draw(entt::registry& registry, const FPSCamera& camera, const Window& window, ui::Overlay& overlay) const;
+  SDL_AppResult draw(entt::registry& registry, const Camera& camera, const Window& window, ui::Overlay& overlay) const;
   void toggleDebugSpheres();
 
   gpu::Device& getDevice() { return device; }
@@ -47,7 +47,6 @@ private:
   Uint32 debugSphereIndexCount = 0;
   SDL_GPUBuffer* tileIndexBuffer = nullptr;
   bool debugSpheresEnabled = false;
-
 };
 
 } // namespace atl

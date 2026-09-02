@@ -50,8 +50,7 @@ std::optional<NodeCoords> resolveElevationSource(
 }
 
 void TileManager::init(
-  entt::registry* registry, gpu::Allocator* allocator, TileFetchConfig fetchConfig,
-  TileFetchConfig elevationConfig)
+  entt::registry* registry, gpu::Allocator* allocator, TileFetchConfig fetchConfig, TileFetchConfig elevationConfig)
 {
   assert(registry != nullptr);
   assert(allocator != nullptr);

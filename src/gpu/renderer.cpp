@@ -14,7 +14,7 @@ using namespace atl;
 namespace
 {
 void renderTiles(
-  const gpu::RenderContext& context, entt::registry& registry, const FPSCamera& camera, SDL_GPUBuffer* tileIndexBuffer)
+  const gpu::RenderContext& context, entt::registry& registry, const Camera& camera, SDL_GPUBuffer* tileIndexBuffer)
 {
   gpu::bindPipeline(context);
   gpu::bindIndexBuffer(context, tileIndexBuffer);
@@ -61,7 +61,7 @@ glm::vec4 debugSphereColor(Uint32 seed)
 void renderDebug(
   const gpu::RenderContext& context,
   entt::registry& registry,
-  const FPSCamera& camera,
+  const Camera& camera,
   SDL_GPUBuffer* debugSphereVertexBuffer,
   SDL_GPUBuffer* debugSphereIndexBuffer,
   Uint32 debugSphereIndexCount)
@@ -243,7 +243,8 @@ void Renderer::cleanup(SDL_Window* window, gpu::Allocator& allocator)
   SDL_ShaderCross_Quit();
 }
 
-SDL_AppResult Renderer::draw(entt::registry& registry, const FPSCamera& camera, const Window& window, ui::Overlay& overlay) const
+SDL_AppResult Renderer::draw(
+  entt::registry& registry, const Camera& camera, const Window& window, ui::Overlay& overlay) const
 {
   gpu::RenderContext context;
   context.pipeline = mainPipeline.get();
@@ -271,8 +272,7 @@ SDL_AppResult Renderer::draw(entt::registry& registry, const FPSCamera& camera, 
   if (debugSpheresEnabled)
   {
     context.pipeline = debugPipeline.get();
-    renderDebug(
-      context, registry, camera, debugSphereVertexBuffer, debugSphereIndexBuffer, debugSphereIndexCount);
+    renderDebug(context, registry, camera, debugSphereVertexBuffer, debugSphereIndexBuffer, debugSphereIndexCount);
   }
 
   SDL_EndGPURenderPass(context.renderPass);

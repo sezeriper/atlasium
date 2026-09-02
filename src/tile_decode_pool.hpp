@@ -43,7 +43,6 @@ private:
 
   BoundedQueue<TileLoadRequest> requests_;
   BoundedQueue<TileLoadResult> results_;
-
 };
 
 } // namespace atl

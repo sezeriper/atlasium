@@ -22,12 +22,17 @@ public:
   SDL_AppResult draw();
 
 private:
+  // SDL reports mouse coordinates in window (logical) coordinates; the camera works in
+  // pixel coordinates (viewportHeight comes from SDL_GetWindowSizeInPixels). Scale spans
+  // input before handing it to the camera so cursor pivots line up on high-DPI displays.
+  SDL_FPoint toPixelCoordinates(float x, float y) const;
+
   Window window;
   Renderer renderer;
   gpu::Allocator allocator;
   ui::Overlay overlay;
 
-  FPSCamera camera;
+  EarthCamera camera;
   entt::registry registry;
   TimePoint lastFrame_ = 0;
 
