@@ -174,7 +174,7 @@ public:
  * camera-to-center relation), bearing (heading), pitch (tilt) — and every interaction is
  * one of the Mapbox handlers:
  *
- *   left drag                    MousePanHandler, globe mode: uniform pixel-rate pan
+ *   left drag                    MousePanHandler, globe mode: mercator-plane grab pan
  *   right drag / Ctrl+left drag  MouseRotateHandler + MousePitchHandler (one drag does both)
  *   wheel / trackpad scroll      ScrollZoomHandler: sigmoid-scaled zoom around the cursor,
  *                                smoothed by a critically damped spring filter
@@ -186,12 +186,23 @@ public:
  * distance here is that camera-to-center distance, so zoom = log2(focalPx * cos(lat) *
  * 2*pi*R / (512 * distance)).
  *
- * Drag pan follows Mapbox's GLOBE projection path (handler_manager.ts panVec): a uniform
- * pixel-rate rotation, x and y alike. It deliberately does NOT grab the ground point under
- * the cursor — that is the mercator path's tracking ellipsoid. The uniform rate never
- * foreshortens near the limb, so panning is continuous across the globe/space boundary
- * and flings slide at a constant screen speed. Scroll/double-click zooms still pin the
- * cursor ground point (setLocationAtPoint), matching Mapbox's zoom-around-cursor.
+ * Drag pan follows Mapbox's GLOBE projection path (handler_manager.ts _updateMapTransform,
+ * behavior verified against the production transform): the screen delta is rotated by
+ * -tr.angle (tr.angle = -bearing) into the north-up frame and applied as a web-mercator
+ * camera translation; the center follows the camera ray. In target space the mercatorScale
+ * compensation cancels the camera's longitude compression and the K blend cancels, so the
+ * center moves at the camera-to-center distance / focalPx ground meters per screen pixel —
+ * pitch never enters the rate. The x-axis is compensated at the latitude of the point under
+ * the cursor (MousePanHandler's around), the y-axis at the center latitude. At nadir the
+ * grabbed point follows the cursor exactly at every latitude and zoom (to within altitude /
+ * R); at pitch the north-south component foreshortens on screen like Mapbox's (~cos(pitch))
+ * while east-west stays exact. Inertia flings and keyboard pans use camera.ts _ease's globe
+ * offset path instead: the rotated offset divided by the globe worldSize, frozen at ease
+ * start (worldSize = focalPx * 2*pi*R / (K * distance), K the GLOBE_SCALE_MATCH_LATITUDE-to-
+ * center-latitude scale blend over the globe projection's [3, 5] zoom range), with no
+ * latitude compensation — matching Mapbox's fling/drag rate difference (K * cos(latC); 1.0
+ * when zoomed in). Scroll/double-click zooms still pin the cursor ground point
+ * (setLocationAtPoint), matching Mapbox's zoom-around-cursor.
  *
  * All camera animation (double-click, keyboard, inertia fling) runs through one easeTo
  * engine (camera.ts _ease): linear interpolation in zoom/bearing/pitch space, offset pans
@@ -204,6 +215,15 @@ public:
  *    on wall-clock gesture intervals; the contract tests drive events without them).
  *  - The camera center is clamped to ±85.05112878 latitude and the distance to
  *    [MIN_ALTITUDE, MAX_ALTITUDE] above the ellipsoid, instead of Mapbox's min/max zoom.
+ *  - Mapbox's globe pan translates the camera on the radius-(altitude + R) sphere, so a
+ *    grabbed point's screen motion runs ahead of the cursor by (1 + altitude / R) at
+ *    altitude (measured: 1.005x at 30 km, 1.157x at 1000 km, 2.57x at 10,000 km). Atlasium
+ *    moves the camera rigidly with the target instead, so the point tracks the cursor
+ *    exactly at every altitude; the target motion and globe rotation angle are identical.
+ *  - When the cursor ray misses the globe, Mapbox's globe pointCoordinate falls back to
+ *    MercatorCoordinate(0, 0) — latitude 85.05°, an ~11.6x zoom-pin rate. Atlasium clamps
+ *    to the horizon tangent point (clampToHorizon) so zoom-pinning stays continuous at the
+ *    limb.
  *  - Shift+left box zoom and touch gestures are not implemented.
  */
 class EarthCamera: public Camera
@@ -239,9 +259,19 @@ public:
   static constexpr double PITCH_DECELERATION = 1000.0;   // Mapbox defaultPitchInertiaOptions (deg/s^2)
   static constexpr double PITCH_MAX_SPEED = 90.0;        // deg/s
   static constexpr double NEAR_STOP_PX = 8.0;            // cradle release: final motion below this never flings
-  static constexpr double KEYBOARD_PAN_STEP = 100.0;     // Mapbox KeyboardHandler (px)
-  static constexpr double KEYBOARD_BEARING_STEP = 15.0;  // deg
-  static constexpr double KEYBOARD_PITCH_STEP = 10.0;    // deg
+  // Mapbox globe projection scale blend (projection/globe.ts + adjustments.ts): the globe
+  // renders at mercator-matching scale at GLOBE_SCALE_MATCH_LATITUDE when zoomed out and
+  // blends to the center latitude across the projection range [3, 5] zoom, adjusted by
+  // log2(max(vw, vh) / 1024). K = lerp(1/cos(GLOBE_SCALE_MATCH_LATITUDE), 1/cos(latC), t)
+  // with t = smoothstep; it scales the globe camera worldSize used by easeTo offset pans.
+  static constexpr double GLOBE_SCALE_MATCH_LATITUDE = 45.0;
+  static constexpr double GLOBE_SCALE_BLEND_ZOOM_MIN = 3.0;
+  static constexpr double GLOBE_SCALE_BLEND_ZOOM_MAX = 5.0;
+  static constexpr double GLOBE_SCALE_BLEND_REF_SIZE = 1024.0;
+
+  static constexpr double KEYBOARD_PAN_STEP = 100.0;    // Mapbox KeyboardHandler (px)
+  static constexpr double KEYBOARD_BEARING_STEP = 15.0; // deg
+  static constexpr double KEYBOARD_PITCH_STEP = 10.0;   // deg
 
   using UnitBezier = detail::UnitBezier;
 
@@ -307,6 +337,7 @@ private:
     UnitBezier easing{detail::defaultEase};
     glm::dvec2 flingPx{0.0}; // total offset pan, applied fractionally per frame
     glm::dvec2 flingApplied{0.0};
+    double panWorldSize{0.0}; // globe worldSize frozen at ease start (camera.ts offset pans)
     GeoCoords around{};
     glm::dvec2 aroundPoint{0.0};
   };
@@ -454,8 +485,13 @@ private:
   // world distance along 'dir'.
   bool rayEllipsoid(float px, float py, double& outDistance) const
   {
-    const glm::dvec3 o = position / glm::dvec3(SEMI_MAJOR, SEMI_MAJOR, SEMI_MINOR);
-    const glm::dvec3 d = rayDir(px, py) / glm::dvec3(SEMI_MAJOR, SEMI_MAJOR, SEMI_MINOR);
+    return rayEllipsoidFrom(position, rayDir(px, py), outDistance);
+  }
+  // The same solve for an arbitrary origin/direction.
+  bool rayEllipsoidFrom(const glm::dvec3& origin, const glm::dvec3& dir, double& outDistance) const
+  {
+    const glm::dvec3 o = origin / glm::dvec3(SEMI_MAJOR, SEMI_MAJOR, SEMI_MINOR);
+    const glm::dvec3 d = dir / glm::dvec3(SEMI_MAJOR, SEMI_MAJOR, SEMI_MINOR);
     const double a = glm::dot(d, d);
     const double b = glm::dot(o, d);
     const double c = glm::dot(o, o) - 1.0;
@@ -573,14 +609,85 @@ private:
   // Meters per screen pixel at the center point under the camera.
   double uniformPanRate() const { return 2.0 * distance * std::tan(glm::radians(fov) * 0.5) / viewportHeight; }
 
-  // Mapbox globe-mode drag pan (handler_manager.ts panVec for the globe projection): a
-  // uniform pixel-rate rotation, x and y alike — no ground-grab, no foreshortening speedup
-  // near the limb, and no globe/space boundary case at all.
-  void panBy(double dxPx, double dyPx)
+  // --- Mapbox globe drag pan ------------------------------------------------------------
+
+  // handler_manager.ts _updateMapTransform (globe branch), verbatim behavior verified against
+  // the production transform: the drag delta is rotated into the north-up frame
+  // (panDelta.rotate(-tr.angle), tr.angle = -bearing) and applied as a web-mercator camera
+  // translation; the center follows the camera ray. In target space the K blend cancels and
+  // the center moves at the camera-to-center distance / focalPx ground meters per screen
+  // pixel (the altitude never enters: pitch does not change the rate). The x-axis is
+  // compensated at the latitude of the point under the cursor (MousePanHandler's around), the
+  // y-axis at the center latitude. At nadir the grabbed point follows the cursor exactly at
+  // every latitude and zoom (to within altitude / R); at pitch the north-south component
+  // foreshortens on screen like Mapbox's (~cos(pitch)), east-west stays exact.
+  void panDragBy(float dxPx, float dyPx, float cursorX, float cursorY)
   {
-    const glm::dvec3 right = glm::dvec3(getRight());
-    const glm::dvec3 screenUp = glm::normalize(glm::cross(right, glm::dvec3(getFront())));
-    rotateTarget((screenUp * dyPx - right * dxPx) * uniformPanRate());
+    const double latC = targetLatRad();
+    const double pxToGround = distance / focalPx(); // cameraToCenterDistance / focalPx
+    const double ch = std::cos(heading);
+    const double sh = std::sin(heading);
+    // panDelta.rotate(-tr.angle) with tr.angle = -heading (screen y down = map south):
+    const double eastPx = dxPx * ch - dyPx * sh;
+    const double southPx = dxPx * sh + dyPx * ch;
+    // x-axis: mercatorScale at the point under the cursor. Atlasium clamps it to the mercator
+    // domain; past the limb groundPointClamped gives the horizon tangent point (Mapbox's ray
+    // miss falls back to MercatorCoordinate(0, 0), latitude 85.05).
+    const double latG = glm::clamp(
+      glm::radians(ecefToGeo(groundPointClamped(cursorX, cursorY)).latitude),
+      -glm::radians(MAX_PAN_LATITUDE),
+      glm::radians(MAX_PAN_LATITUDE));
+    panTargetMercator(
+      -eastPx * pxToGround / (2.0 * PI * SEMI_MAJOR * std::cos(latG)),
+      -southPx * pxToGround / (2.0 * PI * SEMI_MAJOR * std::cos(latC)));
+  }
+
+  // camera.ts _ease (globe branch): easeTo offset pans (inertia fling, keyboard) divide the
+  // rotated pixel offset by the globe worldSize — no latitude compensation. The worldSize is
+  // frozen at ease start (EaseState::panWorldSize) so the pan amount is fixed in mercator
+  // units for the whole ease, matching Mapbox's linear delta interpolation.
+  void panOffsetBy(double dxPx, double dyPx, double worldSize)
+  {
+    const double ch = std::cos(heading);
+    const double sh = std::sin(heading);
+    // offsetAsPoint.rotate(-tr.angle) with tr.angle = -heading:
+    const double eastPx = dxPx * ch - dyPx * sh;
+    const double southPx = dxPx * sh + dyPx * ch;
+    panTargetMercator(-eastPx / worldSize, -southPx / worldSize);
+  }
+
+  // Move the target by a web-mercator plane delta, keeping distance/tilt/heading (the
+  // camera-to-target vector is invariant under the shared camera+center translation).
+  void panTargetMercator(double dxMerc, double dyMerc)
+  {
+    const GeoCoords geo = ecefToGeo(target);
+    const double mercX = mercatorXFromLngRad(glm::radians(geo.longitude)) + dxMerc;
+    const double mercY = mercatorYFromLatRad(glm::radians(geo.latitude)) + dyMerc;
+    target = ellipsoidToECEF(latRadFromMercatorY(mercY), lngRadFromMercatorX(mercX), 0.0);
+  }
+
+  // Web-mercator plane (EPSG:3857, unit world) round trips in radians, matching Mapbox's
+  // mercatorXfromLng / mercatorYfromLat / lngFromMercatorX / latFromMercatorY.
+  static double mercatorXFromLngRad(double lonRad) { return (lonRad + PI) / (2.0 * PI); }
+  static double mercatorYFromLatRad(double latRad)
+  {
+    return 0.5 - std::log(std::tan(PI * 0.25 + latRad * 0.5)) / (2.0 * PI);
+  }
+  static double lngRadFromMercatorX(double x) { return x * 2.0 * PI - PI; }
+  static double latRadFromMercatorY(double y) { return 2.0 * std::atan(std::exp(PI * (1.0 - 2.0 * y))) - PI * 0.5; }
+
+  // getProjectionInterpolationT (adjustments.ts) for the globe projection: smoothstep over
+  // the [3, 5] zoom range, shifted by log2(max(vw, vh) / 1024) for the viewport size.
+  double globeScaleBlend(double zoom) const
+  {
+    const double size = static_cast<double>(viewportHeight) * std::max(aspect, 1.0f);
+    const double adjustment = std::log2(std::min(GLOBE_SCALE_BLEND_REF_SIZE, size) / GLOBE_SCALE_BLEND_REF_SIZE);
+    const double x = glm::clamp(
+      (zoom - (GLOBE_SCALE_BLEND_ZOOM_MIN + adjustment)) /
+        ((GLOBE_SCALE_BLEND_ZOOM_MAX + adjustment) - (GLOBE_SCALE_BLEND_ZOOM_MIN + adjustment)),
+      0.0,
+      1.0);
+    return x * x * (3.0 - 2.0 * x);
   }
 
   // --- easeTo engine (camera.ts _ease) ---------------------------------------------------
@@ -622,6 +729,15 @@ private:
       state.hasFling = true;
       state.flingPx = *options.offset;
     }
+    // camera.ts _ease (globe branch) freezes the worldSize for offset pans at ease start:
+    // worldSize = focalPx * 2*pi*R * cos(lat*) / distance with cos(lat*) = 1/K, K the
+    // GLOBE_SCALE_MATCH_LATITUDE-to-center-latitude scale blend at the start zoom (the
+    // globe's conformal pixelsPerMeter has no latitude factor).
+    const double kScale = glm::mix(
+      1.0 / std::cos(glm::radians(GLOBE_SCALE_MATCH_LATITUDE)),
+      1.0 / std::cos(state.latRad),
+      globeScaleBlend(startZoom));
+    state.panWorldSize = focalPx() * 2.0 * PI * SEMI_MAJOR / (kScale * distance);
     if (options.around)
     {
       state.hasAround = true;
@@ -657,12 +773,12 @@ private:
     }
     if (state.hasFling)
     {
-      // Inertia/keyboard offset pan (Mapbox globe easeTo: pixel coordinates applied
-      // directly to the globe): the full offset at the uniform rate, fraction k per frame.
+      // Inertia/keyboard offset pan (Mapbox camera.ts _ease, globe branch: the rotated
+      // offset divided by the globe worldSize frozen at ease start), fraction k per frame.
       const glm::dvec2 applied = state.flingPx * k;
       const glm::dvec2 delta = applied - ease_.flingApplied;
       ease_.flingApplied = applied;
-      panBy(delta.x, delta.y);
+      panOffsetBy(delta.x, delta.y, state.panWorldSize);
     }
   }
 
@@ -916,7 +1032,6 @@ inline void EarthCamera::onMouseButton(bool down, Uint8 button, Uint8 clicks, fl
     suppressClick_ = false;
     return;
   }
-
   if (button == SDL_BUTTON_LEFT && !ctrl && !shift)
   {
     gesture_ = Gesture::Pan; // MousePanHandler
@@ -955,10 +1070,8 @@ inline void EarthCamera::onMouseMotion(float x, float y)
 
   if (gesture_ == Gesture::Pan)
   {
-    // MousePanHandler, Mapbox globe mode: a uniform pixel-rate pan. No ground-grab anchor
-    // (that's the mercator path's tracking ellipsoid), so the rate never foreshortens near
-    // the limb and there is no globe/space boundary case.
-    panBy(dx, dy);
+    // Mapbox globe-mode drag pan: the grabbed point follows the cursor (exact at nadir).
+    panDragBy(dx, dy, x, y);
     recordInertia(dx, dy, 0.0, 0.0);
   }
   else // Rotate

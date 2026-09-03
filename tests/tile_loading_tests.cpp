@@ -92,8 +92,7 @@ bool ordered(const std::vector<TileRequest>& requests)
       if (lhs.requestClass != rhs.requestClass)
         return lhs.requestClass == TileRequestClass::Fallback;
       if (lhs.coords.level != rhs.coords.level)
-        return lhs.requestClass == TileRequestClass::Fallback ? lhs.coords.level < rhs.coords.level
-                                                              : lhs.coords.level > rhs.coords.level;
+        return lhs.coords.level > rhs.coords.level;
       if (lhs.distanceSq != rhs.distanceSq)
         return lhs.distanceSq < rhs.distanceSq;
       if (lhs.coords.x != rhs.coords.x)
@@ -153,7 +152,8 @@ void testPlanner()
         [](const TileRequest& request) { return request.coords == node(1, 1, 1); }) == 1,
       "shared fallback requests deduplicate");
     expect(
-      ordered(plan.requests) && plan.requests.front().coords.level == 1, "fallback requests sort coarse then near");
+      ordered(plan.requests) && plan.requests.front().coords.level == 3,
+      "fallback requests sort deepest (near) first");
   }
 
   {
@@ -398,8 +398,25 @@ void testEarthCamera()
     cam.update(1.0);
     return cam;
   };
+  // ECEF ground point under a screen pixel (ray vs. scaled ellipsoid).
+  auto groundAtCursor = [&](const EarthCamera& cam, float px, float py) -> glm::dvec3
+  {
+    const double ndcX = 2.0 * px / (cam.viewportHeight * cam.aspect) - 1.0;
+    const double ndcY = 1.0 - 2.0 * py / cam.viewportHeight;
+    const double halfTan = std::tan(glm::radians(cam.fov) * 0.5);
+    const glm::dvec3 right = glm::dvec3(cam.getRight());
+    const glm::dvec3 screenUp = glm::normalize(glm::cross(right, glm::dvec3(cam.getFront())));
+    const glm::dvec3 dir =
+      glm::normalize(glm::dvec3(cam.getFront()) + right * (ndcX * halfTan * cam.aspect) + screenUp * (ndcY * halfTan));
+    const glm::dvec3 o = cam.position / glm::dvec3(SEMI_MAJOR, SEMI_MAJOR, SEMI_MINOR);
+    const glm::dvec3 d = dir / glm::dvec3(SEMI_MAJOR, SEMI_MAJOR, SEMI_MINOR);
+    const double a = glm::dot(d, d);
+    const double b = glm::dot(o, d);
+    const double c = glm::dot(o, o) - 1.0;
+    const double t = (-b - glm::sqrt(b * b - a * c)) / a;
+    return cam.position + dir * t;
+  };
   auto makeCamera = [&]() { return makeCameraAt(30'000.0, 0.0, geo, height, width); };
-
   EarthCamera camera = makeCamera();
 
   // Nadir: directly above the target, looking straight down along -N.
@@ -572,23 +589,6 @@ void testEarthCamera()
   EarthCamera cursorZoom = makeCamera();
   const float anchorPx = width * 0.75f;
   const float anchorPy = height * 0.5f;
-  const auto groundAtCursor = [&](const EarthCamera& cam, float px, float py) -> glm::dvec3
-  {
-    const double ndcX = 2.0 * px / (cam.viewportHeight * cam.aspect) - 1.0;
-    const double ndcY = 1.0 - 2.0 * py / cam.viewportHeight;
-    const double halfTan = std::tan(glm::radians(cam.fov) * 0.5);
-    const glm::dvec3 right = glm::dvec3(cam.getRight());
-    const glm::dvec3 screenUp = glm::normalize(glm::cross(right, glm::dvec3(cam.getFront())));
-    const glm::dvec3 dir =
-      glm::normalize(glm::dvec3(cam.getFront()) + right * (ndcX * halfTan * cam.aspect) + screenUp * (ndcY * halfTan));
-    const glm::dvec3 o = cam.position / glm::dvec3(SEMI_MAJOR, SEMI_MAJOR, SEMI_MINOR);
-    const glm::dvec3 d = dir / glm::dvec3(SEMI_MAJOR, SEMI_MAJOR, SEMI_MINOR);
-    const double a = glm::dot(d, d);
-    const double b = glm::dot(o, d);
-    const double c = glm::dot(o, o) - 1.0;
-    const double t = (-b - glm::sqrt(b * b - a * c)) / a;
-    return cam.position + dir * t;
-  };
   const glm::dvec3 beforeZoomHit = groundAtCursor(cursorZoom, anchorPx, anchorPy);
   cursorZoom.onMouseWheel(1.0f, anchorPx, anchorPy, 1, false);
   for (int i = 0; i < 200; ++i)
@@ -598,21 +598,84 @@ void testEarthCamera()
   const glm::dvec3 afterZoomHit = groundAtCursor(cursorZoom, anchorPx, anchorPy);
   expect(glm::distance(beforeZoomHit, afterZoomHit) < 100.0, "zoom keeps the point under the cursor fixed");
 
-  // Mapbox globe-mode pan: a uniform pixel-rate rotation on any view, tilted or not — no
-  // ground-grab anchor (that's the mercator path), so the pan rate never foreshortens.
-  EarthCamera uniformPan = makeCameraAt(30'000.0, 60.0, geo, height, width);
+  // Mapbox globe-mode drag pan (handler_manager.ts _updateMapTransform): the mercatorScale
+  // compensation cancels the camera's longitude compression and the K blend cancels, so the
+  // center moves at the camera-to-center distance / focalPx meters per screen pixel — pitch
+  // never enters the rate. At nadir the grabbed point follows the cursor exactly.
   const double panPx = std::hypot(15.0, 6.0);
-  const double expectedPan = panPx * 2.0 * 30'000.0 * std::tan(glm::radians(75.0) * 0.5) / height;
-  uniformPan.onMouseButton(true, SDL_BUTTON_LEFT, 1, width * 0.62f, height * 0.25f, false, false);
+  const double focal = height * 0.5 / std::tan(glm::radians(75.0) * 0.5);
+  const double expectedPan = panPx * 30'000.0 / focal;
+  EarthCamera mercatorPan = makeCameraAt(30'000.0, 0.0, geo, height, width);
+  mercatorPan.onMouseButton(true, SDL_BUTTON_LEFT, 1, width * 0.5f, height * 0.5f, false, false);
   for (int step = 1; step <= 4; ++step)
   {
-    const glm::dvec3 beforeUniform = uniformPan.target;
-    uniformPan.onMouseMotion(width * 0.62f + 15.0f * step, height * 0.25f + 6.0f * step);
-    uniformPan.update(1.0 / 60.0);
-    const double motion = glm::distance(uniformPan.target, beforeUniform);
-    expect(motion > expectedPan * 0.8 && motion < expectedPan * 1.2, "tilted drag pans at the uniform pixel rate");
+    const glm::dvec3 beforeMercator = mercatorPan.target;
+    mercatorPan.onMouseMotion(width * 0.5f + 15.0f * step, height * 0.5f + 6.0f * step);
+    mercatorPan.update(1.0 / 60.0);
+    const double motion = glm::distance(mercatorPan.target, beforeMercator);
+    expect(motion > expectedPan * 0.95 && motion < expectedPan * 1.05, "drag pans at the Mapbox mercator rate");
   }
-  uniformPan.onMouseButton(false, SDL_BUTTON_LEFT, 1, width * 0.62f + 60.0f, height * 0.25f + 24.0f, false, false);
+  mercatorPan.onMouseButton(false, SDL_BUTTON_LEFT, 1, width * 0.5f + 60.0f, height * 0.5f + 24.0f, false, false);
+
+  // The rate is the camera-to-center distance (not the altitude): 60 deg tilt halves the
+  // altitude but the target rate is unchanged, exactly as the production transform does.
+  EarthCamera tiltedPan = makeCameraAt(30'000.0, 60.0, geo, height, width);
+  tiltedPan.onMouseButton(true, SDL_BUTTON_LEFT, 1, width * 0.62f, height * 0.25f, false, false);
+  for (int step = 1; step <= 4; ++step)
+  {
+    const glm::dvec3 beforeTilted = tiltedPan.target;
+    tiltedPan.onMouseMotion(width * 0.62f + 15.0f * step, height * 0.25f + 6.0f * step);
+    tiltedPan.update(1.0 / 60.0);
+    const double motion = glm::distance(tiltedPan.target, beforeTilted);
+    expect(motion > expectedPan * 0.95 && motion < expectedPan * 1.05, "tilted drag pans at the center-distance rate");
+  }
+  tiltedPan.onMouseButton(false, SDL_BUTTON_LEFT, 1, width * 0.62f + 60.0f, height * 0.25f + 24.0f, false, false);
+
+  // The anchored ground rate turns the same horizontal drag through 1/cos(latC) more
+  // longitude at 60 N than at the equator (the mercator x unit compresses by cos(latC));
+  // the mercatorScale(latC) compensation cancels it exactly, leaving no residual factor.
+  const auto lonTurnAt = [&](double latDeg)
+  {
+    EarthCamera cam = makeCameraAt(30'000.0, 0.0, GeoCoords{latDeg, 0.0}, height, width);
+    const double before = glm::radians(ecefToGeo(cam.target).longitude);
+    cam.onMouseButton(true, SDL_BUTTON_LEFT, 1, width * 0.5f, height * 0.5f, false, false);
+    cam.onMouseMotion(width * 0.5f + 40.0f, height * 0.5f);
+    cam.onMouseButton(false, SDL_BUTTON_LEFT, 1, width * 0.5f + 40.0f, height * 0.5f, false, false);
+    return std::abs(glm::radians(ecefToGeo(cam.target).longitude) - before);
+  };
+  const double lonTurn60 = lonTurnAt(60.0);
+  const double lonTurn0 = lonTurnAt(0.0);
+  expect(lonTurn60 > lonTurn0 * 1.7 && lonTurn60 < lonTurn0 * 2.3, "x pan rate follows the anchored ground rate");
+
+  // panDelta.rotate(-tr.angle) with tr.angle = -heading: with east-up (heading 90), screen
+  // right is map south, so the camera/center move north — the grabbed point follows the
+  // cursor right (south on screen).
+  EarthCamera headingPan = makeCameraAt(30'000.0, 0.0, geo, height, width);
+  headingPan.heading = glm::radians(90.0);
+  headingPan.update(0.0);
+  const glm::dvec3 beforeHeading = headingPan.target;
+  headingPan.onMouseButton(true, SDL_BUTTON_LEFT, 1, width * 0.5f, height * 0.5f, false, false);
+  headingPan.onMouseMotion(width * 0.5f + 40.0f, height * 0.5f);
+  headingPan.onMouseButton(false, SDL_BUTTON_LEFT, 1, width * 0.5f + 40.0f, height * 0.5f, false, false);
+  expect(
+    glm::dot(headingPan.target - beforeHeading, north) > 1.0, "east-up heading: drag right moves the center north");
+
+  // High-altitude globe rotation: the same mercator translation reads as a rigid rotation;
+  // the target stays on the ellipsoid at the rate distance / (focalPx * cos(latC)) per px.
+  EarthCamera globeRotate = makeCameraAt(10'000'000.0, 0.0, geo, height, width);
+  const double globeRadius = glm::length(globeRotate.target);
+  const glm::dvec3 globeBefore = globeRotate.target;
+  const double expectedRotate = 40.0 * 10'000'000.0 / focal;
+  globeRotate.onMouseButton(true, SDL_BUTTON_LEFT, 1, width * 0.5f, height * 0.5f, false, false);
+  globeRotate.onMouseMotion(width * 0.5f + 40.0f, height * 0.5f);
+  globeRotate.update(1.0 / 60.0);
+  const double rotated = glm::distance(globeRotate.target, globeBefore);
+  globeRotate.onMouseButton(false, SDL_BUTTON_LEFT, 1, width * 0.5f + 40.0f, height * 0.5f, false, false);
+  expect(
+    std::abs(glm::length(globeRotate.target) - globeRadius) < 1.0, "high-altitude pan keeps the target on the globe");
+  expect(
+    rotated > expectedRotate * 0.95 && rotated < expectedRotate * 1.05,
+    "high-altitude pan rotates at the mercator rate");
 
   // Pole clamp (Mapbox transform._constrain): dragging toward the pole stops at
   // ±MAX_PAN_LATITUDE; the camera stays finite and does not flip/spin at the pole.
@@ -665,8 +728,8 @@ void testEarthCamera()
   expect(glm::distance(farGlobe.target, farStart) > 1000.0, "far-zoom drag keeps rotating the globe");
   expect(std::abs(farGlobe.distance - 10'000'000.0) < 1.0, "far-zoom drag does not zoom");
 
-  // Press and drag entirely in space past the limb must still rotate the globe (Mapbox
-  // clampToHorizon: the grab anchors to the horizon tangent point, never losing contact).
+  // Press and drag entirely in space past the limb must still rotate the globe (the drag
+  // latitude clamps to the horizon tangent point, never losing contact).
   EarthCamera spaceDrag = makeCameraAt(10'000'000.0, 0.0, geo, height, width);
   const glm::dvec3 spaceStart = spaceDrag.target;
   spaceDrag.onMouseButton(true, SDL_BUTTON_LEFT, 1, width * 0.5f + 300.0f, height * 0.5f, false, false);
@@ -680,9 +743,9 @@ void testEarthCamera()
   expect(glm::distance(spaceDrag.target, spaceStart) > 1000.0, "dragging in space keeps rotating the globe");
   expect(std::isfinite(spaceDrag.target.x) && std::isfinite(spaceDrag.target.z), "space drag keeps the target finite");
 
-  // Off-sphere rotation must be uniform, not runaway: with the grip feedback you'd chase the
-  // horizon-tangent pivot and spin at an unbounded rate per event. Each motion here is 20px:
-  // at the center panel scale (~10.7 km/px) one event should move the target a bounded amount.
+  // Off-sphere rotation must stay bounded: the drag rate is cursor-independent (altitude /
+  // focalPx per px), so a 20 px motion past the limb moves the target the same distance as
+  // on the globe — no compensation term that could blow up.
   EarthCamera spaceSpin = makeCameraAt(10'000'000.0, 0.0, geo, height, width);
   spaceSpin.onMouseButton(true, SDL_BUTTON_LEFT, 1, width * 0.5f + 300.0f, height * 0.5f, false, false);
   double maxEventMotion = 0.0;
@@ -694,17 +757,16 @@ void testEarthCamera()
     maxEventMotion = std::max(maxEventMotion, glm::distance(spaceSpin.target, before));
   }
   spaceSpin.onMouseButton(false, SDL_BUTTON_LEFT, 1, width * 0.5f + 400.0f, height * 0.5f, false, false);
-  double expectedPerEvent = 20.0 * 2.0 * 10'000'000.0 * std::tan(glm::radians(75.0) * 0.5) / height;
-  expectedPerEvent *= 1.5; // generous: allow pole-clamp distortion and reprojection
-  expect(maxEventMotion < expectedPerEvent, "off-sphere drag rotates at a bounded uniform rate");
+  double expectedPerEvent = 20.0 * 10'000'000.0 / focal;
+  expectedPerEvent *= 1.05; // mercator round trip and reprojection only (no cursor-latitude term)
+  expect(maxEventMotion < expectedPerEvent, "off-sphere drag rotates at a bounded rate");
 
-  // Dragging out of the globe and back in stays continuous: the off-globe fallback latches
-  // (re-entry cannot snap back to the press anchor) and starts at the foreshortened grab
-  // rate, decaying to the uniform center rate, so no per-event rotation speed jumps.
+  // The drag formula has no cursor term at all, so crossing the limb cannot change the
+  // per-event rate: every 25 px motion moves the target the same ground distance.
   EarthCamera boundary = makeCameraAt(10'000'000.0, 0.0, geo, height, width);
   boundary.onMouseButton(true, SDL_BUTTON_LEFT, 1, width * 0.5f + 150.0f, height * 0.5f, false, false);
   std::vector<double> motions;
-  const double uniformRate = 25.0 * 2.0 * 10'000'000.0 * std::tan(glm::radians(75.0) * 0.5) / height;
+  const double centerRate = 25.0 * 10'000'000.0 / focal;
   for (int step = 1; step <= 20; ++step) // out past the limb
   {
     const glm::dvec3 before = boundary.target;
@@ -727,9 +789,9 @@ void testEarthCamera()
     maxRatio = std::max(maxRatio, motions[i] / motions[i - 1]);
     maxMotion = std::max(maxMotion, motions[i]);
   }
-  // Measured: peak ratio 1.4 (grab foreshortening growth), peak motion 2.5x uniform.
-  expect(maxRatio < 3.0, "limb crossing keeps the pan rate continuous (no snap)");
-  expect(maxMotion < uniformRate * 5.0, "limb crossing pan rate stays bounded");
+  // Peak ratio ~1.0 (uniform rate), peak motion ~1.0x center.
+  expect(maxRatio < 1.5, "limb crossing keeps the pan rate continuous (no snap)");
+  expect(maxMotion < centerRate * 1.5, "limb crossing pan rate stays bounded");
 
   // A single fast trackpad flick (large scrollY per event) must not slam the zoom:
   // the per-event step is clamped to at most 2x.
@@ -1614,6 +1676,29 @@ void testElevationStreamer()
   expect(
     stats.notFound == 1 && stats.failures == 1 && stats.loaded == 1,
     "404 counts as a retryable miss, not a loaded sea level");
+
+  // Tilezen serves coverage gaps as HTTP 200 all-zero PNGs (RGB 0,0,0 → decode −32768 → clamp 0),
+  // not as 404s. They must resolve the same way: never resident, so the mesh upsamples the real
+  // ancestor instead of baking a sea-level leaf.
+  const std::vector<std::byte> allZero(TILE_RGBA_BYTES);
+  expect(
+    writeTestPngRgba(tileFilePath(root.path, node(2, 1, 1), ".png"), allZero), "writes all-zero terrarium PNG fixture");
+  const std::array<TileRequest, 1> zeroRequest{TileRequest{node(2, 1, 1), TileRequestClass::Fallback, 0.0}};
+  streamer.submit(zeroRequest, now());
+  const bool zeroHandled = waitUntil(
+    [&]
+    {
+      streamer.drainResults(frame++, now());
+      return streamer.assets().state(node(2, 1, 1)) != TileAssetState::InFlight;
+    },
+    5s);
+  expect(zeroHandled, "all-zero elevation tile is handled");
+  expect(
+    !streamer.assets().isResident(node(2, 1, 1)), "all-no-data (zero-filled) elevation tile is never made resident");
+  expect(
+    streamer.assets().state(node(2, 1, 1)) == TileAssetState::CoolingDown,
+    "all-zero elevation tile becomes a retryable coverage-gap cooldown");
+  expect(streamer.stats().loaded == 1, "no-data tile is not counted as a loaded heightfield");
   streamer.stop();
 }
 
@@ -1667,18 +1752,22 @@ void testFlyby()
 
   // Stress sweep: a serpentine across the whole downloaded fixture area bbox,
   // with the camera facing the direction of travel. The LOD selector refines a tile while
-  // its Cesium-style screen-space error exceeds MAX_SCREEN_SPACE_ERROR_PX (32.0):
+  // its Cesium-style screen-space error exceeds MAX_SCREEN_SPACE_ERROR_PX (16.0):
   // SSE = geometricError * viewportHeight / (distance * 2*tan(fov/2)), distance =
   // max(0, |cam - tileSphere.center| - radius). At 90 m altitude this descends to
-  // level-19 leaves (~76 m tiles) near the nadir, so the sweep touches tens of
-  // thousands of distinct high-LOD tiles; the cumulative load exceeds the 256 MB
-  // residency budget, cycling LRU eviction, and a 400-frame hold at the end lets
-  // the pipeline drain. The elevation pipeline runs in parallel from the
+  // level-19 leaves (~76 m tiles) near the nadir (pure-math measurement 2026-09 with
+  // SSE 16.0 and MAX_DEPTH 21: max leaf 19; z20/21 leaves need the camera within ~35 m
+  // of the tile sphere, below the camera clamp's MIN_ALTITUDE), so the sweep touches
+  // tens of thousands of distinct high-LOD tiles; the cumulative load exceeds the
+  // 256 MB residency budget, cycling LRU eviction, and a 400-frame hold at the end
+  // lets the pipeline drain. The elevation pipeline runs in parallel from the
   // eskisehir_terrarium fixtures (no auth, offline cache), rebuilding displaced
-  // geometry as sources arrive. Measured 2026-08 (elevation fixtures present):
-  // ≈16.3k imagery tiles loaded (1,024 resident), 248 terrarium heightfields
-  // loaded with 404s treated as retryable coverage gaps (upsampled from the real
-  // ancestor, never baked as 0 m), whole binary ≈36 s.
+  // geometry as sources arrive. Measured 2026-08 (elevation fixtures present, earlier
+  // calibration SSE 32.0 / MAX_DEPTH 19 / maxNetworkZoom 16): ≈16.3k imagery tiles
+  // loaded (1,024 resident), 248 terrarium heightfields loaded with 404s treated as
+  // retryable coverage gaps (upsampled from the real ancestor, never baked as 0 m),
+  // whole binary ≈36 s. The asserted floors below are conservative under the new
+  // calibration (deeper refinement only adds tiles); re-measure before tightening.
   constexpr double kMinLat = 39.740466;
   constexpr double kMaxLat = 39.81863;
   constexpr double kMinLon = 30.467101;
