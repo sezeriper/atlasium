@@ -157,7 +157,7 @@ Mapbox's grid is fixed; LOD changes are purely *which DEM texture* is sampled (`
 
 ## 5. Relevance to Atlasium
 
-Atlasium's pipeline (Tilezen `terrarium` elevation PNGs, tile-per-mesh LODs, `MAX_SCREEN_SPACE_ERROR_PX` SSE model) is closer to Cesium's shape (tile meshes baked on CPU) but can borrow from both:
+Atlasium's pipeline (Tilezen `terrarium` elevation PNGs, tile-per-mesh LODs, independent imagery/terrain SSE policies) is closer to Cesium's shape (tile meshes baked on CPU) but can borrow from both:
 
 1. **Mapbox-style DEM padding is cheap and direct.** We already decode 256×256 terrarium tiles in `TileDecodePool`; storing/decoding an extra 1-px ring (`stride = 258`) with neighbor-edge backfill gives surface interpolation that is continuous across borders *when the mesh's edge samples come from the same texture*. This matters for shader-sampled reconstruction (slopes, normals) and would make seams vanish at the source instead of being hidden.
 2. **Cesium's skirt sizing rule transfers directly.** Our tiles already carry a `geometricError` (SSE = `geometricError * viewportHeight / (distance * 2 tan(fovY/2))`); the analogous skirt height is `min(k × levelMaxError, cap)` with ~4–5 × and a cap (1000 m in Cesium). For baked CPU meshes with per-tile quantization this is the pragmatic crack-cover; outward offset (~1e-5 of tile size) and no corner skirt are the two geometry details worth copying verbatim.

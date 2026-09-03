@@ -108,43 +108,44 @@ void testPlanner()
 
   {
     FakeAssets assets;
-    const NodeCoords leaf = node(3, 5, 6);
-    assets.resident.insert(leaf);
-    const TilePlan plan = planner.plan(std::span<const NodeCoords>(&leaf, 1), assets, camera, 1);
+    const NodeCoords target = node(3, 5, 6);
+    assets.resident.insert(target);
+    const TilePlan plan = planner.plan(std::span<const NodeCoords>(&target, 1), assets, camera, 1);
     expect(
-      plan.visibleTiles.size() == 1 && plan.visibleTiles[0].geometry == leaf &&
-        plan.visibleTiles[0].textureSource == leaf,
-      "planner uses the exact resident texture");
-    expect(plan.requests.empty(), "exact resident leaf needs no request");
+      plan.resolvedTargets.size() == 1 && plan.resolvedTargets[0].target == target &&
+        plan.resolvedTargets[0].source == target,
+      "planner resolves an exact resident target");
+    expect(plan.requests.empty(), "exact resident target needs no request");
   }
 
   {
     FakeAssets assets;
-    const NodeCoords leaf = node(3, 5, 6);
+    const NodeCoords target = node(3, 5, 6);
     const NodeCoords ancestor = node(2, 2, 3);
     assets.resident.insert(node(1, 1, 1));
     assets.resident.insert(ancestor);
-    const TilePlan plan = planner.plan(std::span<const NodeCoords>(&leaf, 1), assets, camera, 1);
+    const TilePlan plan = planner.plan(std::span<const NodeCoords>(&target, 1), assets, camera, 1);
     expect(
-      plan.visibleTiles.size() == 1 && plan.visibleTiles[0].textureSource == ancestor,
-      "planner selects the finest resident ancestor");
+      plan.resolvedTargets.size() == 1 && plan.resolvedTargets[0].target == target &&
+        plan.resolvedTargets[0].source == ancestor,
+      "planner resolves a target to its finest resident ancestor");
     expect(
-      plan.requests.size() == 1 && plan.requests[0].coords == leaf &&
+      plan.requests.size() == 1 && plan.requests[0].coords == target &&
         plan.requests[0].requestClass == TileRequestClass::Refinement,
-      "planner only refines below a resident ancestor");
+      "planner requests only missing descendants through its exact target");
   }
 
   {
     FakeAssets assets;
-    const std::array leaves{node(3, 4, 4), node(3, 5, 4)};
-    const TilePlan plan = planner.plan(leaves, assets, camera, 1);
-    expect(plan.visibleTiles.empty(), "blank leaves emit no render entries");
+    const std::array targets{node(3, 4, 4), node(3, 5, 4)};
+    const TilePlan plan = planner.plan(targets, assets, camera, 1);
+    expect(plan.resolvedTargets.empty(), "blank targets emit no resolved sources");
     expect(
       std::all_of(
         plan.requests.begin(),
         plan.requests.end(),
         [](const TileRequest& request) { return request.requestClass == TileRequestClass::Fallback; }),
-      "blank leaves emit fallback requests");
+      "blank targets emit fallback requests");
     expect(
       std::count_if(
         plan.requests.begin(),
@@ -152,15 +153,14 @@ void testPlanner()
         [](const TileRequest& request) { return request.coords == node(1, 1, 1); }) == 1,
       "shared fallback requests deduplicate");
     expect(
-      ordered(plan.requests) && plan.requests.front().coords.level == 3,
-      "fallback requests sort deepest (near) first");
+      ordered(plan.requests) && plan.requests.front().coords.level == 3, "fallback requests sort deepest (near) first");
   }
 
   {
     FakeAssets assets;
     assets.resident.insert(node(1, 0, 0));
-    const std::array leaves{node(3, 0, 0), node(3, 3, 3)};
-    const TilePlan plan = planner.plan(leaves, assets, camera, 1);
+    const std::array targets{node(3, 0, 0), node(3, 3, 3)};
+    const TilePlan plan = planner.plan(targets, assets, camera, 1);
     expect(
       ordered(plan.requests) && !plan.requests.empty() && plan.requests.front().coords.level == 3 &&
         plan.requests.front().requestClass == TileRequestClass::Refinement,
@@ -177,40 +177,11 @@ void testPlanner()
     const auto inFlightGeneration = assets.beginRequest(inFlight, 1);
     const auto coolingGeneration = assets.beginRequest(cooling, 1);
     assets.markFailed(cooling, *coolingGeneration, 100);
-    const std::array leaves{cooling};
-    const TilePlan plan = planner.plan(leaves, assets, camera, 1);
+    const std::array targets{cooling};
+    const TilePlan plan = planner.plan(targets, assets, camera, 1);
     expect(
-      inFlightGeneration.has_value() && plan.visibleTiles.size() == 1 && plan.requests.empty(),
+      inFlightGeneration.has_value() && plan.resolvedTargets.size() == 1 && plan.requests.empty(),
       "resident, in-flight, and cooling-down coordinates are excluded");
-  }
-
-  {
-    FakeAssets assets;
-    const NodeCoords leaf = node(19, 100, 50);
-    assets.resident.insert(node(15, 100 >> 4, 50 >> 4));
-    const TilePlan plan = planner.plan(std::span<const NodeCoords>(&leaf, 1), assets, camera, 1, TERRARIUM_MAX_ZOOM);
-    expect(
-      plan.visibleTiles.size() == 1 && plan.visibleTiles[0].geometry == leaf &&
-        plan.visibleTiles[0].textureSource.level == TERRARIUM_MAX_ZOOM && plan.requests.empty(),
-      "capped planner stops the ancestor walk at the terrarium max zoom");
-  }
-
-  {
-    FakeAssets assets;
-    const NodeCoords leaf = node(19, 100, 50);
-    const TilePlan plan = planner.plan(std::span<const NodeCoords>(&leaf, 1), assets, camera, 1, TERRARIUM_MAX_ZOOM);
-    expect(
-      std::all_of(
-        plan.requests.begin(),
-        plan.requests.end(),
-        [](const TileRequest& request) { return request.coords.level <= TERRARIUM_MAX_ZOOM; }),
-      "capped planner never requests sources beyond the terrarium max zoom");
-    expect(
-      std::any_of(
-        plan.requests.begin(),
-        plan.requests.end(),
-        [](const TileRequest& request) { return request.coords.level == TERRARIUM_MAX_ZOOM; }),
-      "capped planner requests the deepest capped level");
   }
 }
 
@@ -347,11 +318,40 @@ static std::uint32_t maxLeafLevel(const std::vector<NodeCoords>& leaves)
   return maxLevel;
 }
 
+static bool sameNodeSet(const std::vector<NodeCoords>& lhs, const std::vector<NodeCoords>& rhs)
+{
+  return std::unordered_set<NodeCoords, NodeCoordsHasher>(lhs.begin(), lhs.end()) ==
+         std::unordered_set<NodeCoords, NodeCoordsHasher>(rhs.begin(), rhs.end());
+}
+
+static bool isDescendantOrSelf(NodeCoords descendant, NodeCoords ancestor)
+{
+  return descendant.level >= ancestor.level && descendant.x >> (descendant.level - ancestor.level) == ancestor.x &&
+         descendant.y >> (descendant.level - ancestor.level) == ancestor.y;
+}
+
+static bool renderTargetsValid(const TileLodSelection& selection)
+{
+  const std::unordered_set<NodeCoords, NodeCoordsHasher> imageryTargets(
+    selection.imageryTargets.begin(), selection.imageryTargets.end());
+  const std::unordered_set<NodeCoords, NodeCoordsHasher> terrainTargets(
+    selection.terrainTargets.begin(), selection.terrainTargets.end());
+  return std::all_of(
+    selection.renderTiles.begin(),
+    selection.renderTiles.end(),
+    [&](const TileRenderSelection& renderTile)
+    {
+      return imageryTargets.contains(renderTile.imageryTarget) && terrainTargets.contains(renderTile.terrainTarget) &&
+             isDescendantOrSelf(renderTile.geometry, renderTile.imageryTarget) &&
+             isDescendantOrSelf(renderTile.geometry, renderTile.terrainTarget);
+    });
+}
+
 void testLodSse()
 {
-  // Pure-math contract for Cesium-style SSE refinement: leaf depth must respond to fov, viewport
-  // height, and camera altitude (SSE = geometricError * viewportHeight / (distance * 2*tan(fov/2))).
-  const auto maxLeafLevelAt = [](float fov, float viewportHeight, double altitude)
+  // Pure-math contract for Cesium-style SSE refinement: source targets respond independently to
+  // fov, viewport height, camera altitude, and their own policy.
+  const auto select = [](float fov, float viewportHeight, double altitude, TileLodPolicy imagery, TileLodPolicy terrain)
   {
     const GeoCoords geo{39.81, 30.53};
     Camera camera;
@@ -363,19 +363,135 @@ void testLodSse()
     camera.near = 1.0f;
     camera.fov = fov;
     camera.viewportHeight = viewportHeight;
-    return maxLeafLevel(TileLodSelector().selectVisibleLeaves(camera));
+    return TileLodSelector().selectVisibleTiles(camera, imagery, terrain);
   };
+  constexpr TileLodPolicy imageryDefault{.maxScreenSpaceErrorPx = 8.0, .maxLevel = MAPBOX_DEFAULT_MAX_ZOOM};
+  constexpr TileLodPolicy terrainDefault{.maxScreenSpaceErrorPx = 8.0, .maxLevel = TERRARIUM_MAX_ZOOM};
+  constexpr TileLodPolicy terrainFavored{.maxScreenSpaceErrorPx = 4.0, .maxLevel = TERRARIUM_MAX_ZOOM};
+  constexpr TileLodPolicy imageryFavored{.maxScreenSpaceErrorPx = 4.0, .maxLevel = MAPBOX_DEFAULT_MAX_ZOOM};
 
-  expect(maxLeafLevelAt(75.0f, 1080.0f, 1000.0) > 0, "SSE selection returns visible leaves at baseline");
+  const TileLodSelection baseline = select(75.0f, 1080.0f, 30'000.0, imageryDefault, terrainDefault);
+  const TileLodSelection terrainDetailed = select(75.0f, 1080.0f, 30'000.0, imageryDefault, terrainFavored);
+  expect(!baseline.imageryTargets.empty(), "SSE selection returns visible imagery targets at baseline");
+  expect(
+    sameNodeSet(baseline.imageryTargets, terrainDetailed.imageryTargets),
+    "terrain detail does not change imagery source targets");
+  expect(maxLeafLevel(baseline.imageryTargets) == 10, "30 km reference imagery reaches measured z10");
+  expect(maxLeafLevel(terrainDetailed.terrainTargets) == 11, "30 km reference terrain reaches measured z11");
+  constexpr TileLodPolicy terrainFine{.maxScreenSpaceErrorPx = 0.5, .maxLevel = TERRARIUM_MAX_ZOOM};
+  const TileLodSelection terrainFineSelection = select(75.0f, 1080.0f, 30'000.0, imageryDefault, terrainFine);
+  expect(
+    sameNodeSet(baseline.imageryTargets, terrainFineSelection.imageryTargets),
+    "0.5 px terrain detail preserves imagery source coverage");
+  expect(
+    terrainFineSelection.terrainTargets.size() <= ElevationStreamer::MAX_RESIDENT_HEIGHTFIELD_BYTES / HEIGHTFIELD_BYTES,
+    "0.5 px startup terrain selection fits heightfield residency");
 
-  // Smaller fov enlarges every tile's projected error → refinement goes deeper (measured: level 17 vs 15).
-  expect(maxLeafLevelAt(3.0f, 1080.0f, 1000.0) > maxLeafLevelAt(75.0f, 1080.0f, 1000.0), "narrower fov refines deeper");
-  // A taller drawing surface raises every tile's SSE (measured: level 17 vs 15).
+  // The live toolbar drags terrain detail to 0.5 px on the real window (Retina pixel heights).
+  // Sweep the interactive pose range, pair each pose's own coarse-terrain selection as the imagery
+  // baseline, and record the largest working set so the residency budget is set from a measured
+  // maximum rather than one pose.
+  std::uint32_t maxFineTerrainTargets = 0;
+  for (const float viewportHeight : {1080.0f, 1512.0f, 2160.0f})
+  {
+    for (const double altitude :
+         {50'000.0, 30'000.0, 20'000.0, 15'000.0, 12'000.0, 10'000.0, 8'000.0, 5'000.0, 3'000.0, 2'000.0, 1'000.0})
+    {
+      const TileLodSelection coarsePose = select(75.0f, viewportHeight, altitude, imageryDefault, terrainDefault);
+      const TileLodSelection finePose = select(75.0f, viewportHeight, altitude, imageryDefault, terrainFine);
+      maxFineTerrainTargets =
+        std::max(maxFineTerrainTargets, static_cast<std::uint32_t>(finePose.terrainTargets.size()));
+      expect(
+        sameNodeSet(coarsePose.imageryTargets, finePose.imageryTargets),
+        "0.5 px terrain preserves imagery coverage in the pose sweep");
+    }
+  }
+  SDL_Log(
+    "0.5 px terrain pose sweep: max terrain targets = %u (residency slots = %zu)",
+    maxFineTerrainTargets,
+    ElevationStreamer::MAX_RESIDENT_HEIGHTFIELD_BYTES / HEIGHTFIELD_BYTES);
   expect(
-    maxLeafLevelAt(75.0f, 43200.0f, 1000.0) > maxLeafLevelAt(75.0f, 1080.0f, 1000.0), "taller viewport refines deeper");
-  // Farther away → smaller SSE → coarser selection.
+    maxFineTerrainTargets * 2 <= ElevationStreamer::MAX_RESIDENT_HEIGHTFIELD_BYTES / HEIGHTFIELD_BYTES,
+    "0.5 px terrain working set fits heightfield residency with 2x margin");
+
+  // The desired 0.5 px imagery partition can exceed texture residency. The admission policy
+  // keeps full coarse coverage, spends remaining slots on nearby exact targets, and leaves
+  // terrain selection untouched.
+  constexpr TileLodPolicy imageryFine{.maxScreenSpaceErrorPx = 0.5, .maxLevel = MAPBOX_DEFAULT_MAX_ZOOM};
+  constexpr TileLodPolicy imageryBudgeted{
+    .maxScreenSpaceErrorPx = 0.5,
+    .maxLevel = MAPBOX_DEFAULT_MAX_ZOOM,
+    .maxSourceTiles = TileStreamer::MAX_SOURCE_TILES,
+  };
+  std::size_t maxDesiredImageryTargets = 0;
+  std::size_t maxAdmittedImageryTargets = 0;
+  bool exercisedImageryAdmission = false;
+  for (const float viewportHeight : {1080.0f, 1512.0f, 2160.0f})
+  {
+    for (const double altitude :
+         {50'000.0, 30'000.0, 20'000.0, 15'000.0, 12'000.0, 10'000.0, 8'000.0, 5'000.0, 3'000.0, 2'000.0})
+    {
+      const TileLodSelection desiredPose = select(75.0f, viewportHeight, altitude, imageryFine, terrainDefault);
+      const TileLodSelection admittedPose = select(75.0f, viewportHeight, altitude, imageryBudgeted, terrainDefault);
+      const TileLodSelection coarsePose = select(75.0f, viewportHeight, altitude, imageryDefault, terrainDefault);
+      maxDesiredImageryTargets = std::max(maxDesiredImageryTargets, desiredPose.imageryTargets.size());
+      maxAdmittedImageryTargets = std::max(maxAdmittedImageryTargets, admittedPose.imageryTargets.size());
+      exercisedImageryAdmission |= desiredPose.imageryTargets.size() > TileStreamer::MAX_SOURCE_TILES;
+      expect(
+        admittedPose.imageryTargets.size() <= TileStreamer::MAX_SOURCE_TILES,
+        "imagery admission stays within the texture source budget");
+      expect(
+        sameNodeSet(coarsePose.terrainTargets, admittedPose.terrainTargets),
+        "imagery admission preserves terrain coverage");
+      expect(renderTargetsValid(admittedPose), "imagery admission maps every render tile to recorded ancestors");
+    }
+  }
+  SDL_Log(
+    "0.5 px imagery pose sweep: desired=%zu admitted=%zu cap=%zu",
+    maxDesiredImageryTargets,
+    maxAdmittedImageryTargets,
+    TileStreamer::MAX_SOURCE_TILES);
+  expect(exercisedImageryAdmission, "imagery sweep exercises source target admission");
   expect(
-    maxLeafLevelAt(75.0f, 1080.0f, 1000.0) > maxLeafLevelAt(75.0f, 1080.0f, 5000.0), "higher camera stays coarser");
+    maxAdmittedImageryTargets == TileStreamer::MAX_SOURCE_TILES,
+    "imagery admission uses the available source target budget");
+
+  // Regression: when either source target is coarser than render geometry, every render tile must
+  // still reference a recorded ancestor or the source lookup misses and the tile is skipped.
+  expect(renderTargetsValid(terrainDetailed), "combined render targets are recorded ancestors");
+  expect(renderTargetsValid(terrainFineSelection), "0.5 px render targets are recorded ancestors");
+
+  const TileLodSelection imageryDetailed = select(75.0f, 1080.0f, 30'000.0, imageryFavored, terrainDefault);
+  expect(
+    sameNodeSet(baseline.terrainTargets, imageryDetailed.terrainTargets),
+    "imagery detail does not change terrain source targets");
+  expect(renderTargetsValid(imageryDetailed), "imagery-favored render targets are recorded ancestors");
+
+  constexpr TileLodPolicy imageryCeiling{.maxScreenSpaceErrorPx = 8.0, .maxLevel = 9};
+  constexpr TileLodPolicy terrainCeiling{.maxScreenSpaceErrorPx = 4.0, .maxLevel = 10};
+  const TileLodSelection imageryLimited = select(75.0f, 1080.0f, 30'000.0, imageryCeiling, terrainFavored);
+  const TileLodSelection terrainLimited = select(75.0f, 1080.0f, 30'000.0, imageryDefault, terrainCeiling);
+  expect(
+    maxLeafLevel(imageryLimited.imageryTargets) <= imageryCeiling.maxLevel &&
+      maxLeafLevel(imageryLimited.terrainTargets) == 11,
+    "imagery ceiling limits only imagery targets");
+  expect(
+    maxLeafLevel(terrainLimited.terrainTargets) <= terrainCeiling.maxLevel &&
+      maxLeafLevel(terrainLimited.imageryTargets) == 10,
+    "terrain ceiling limits only terrain targets");
+
+  const TileLodSelection baselineNear = select(75.0f, 1080.0f, 1000.0, imageryDefault, terrainDefault);
+  const TileLodSelection narrowFov = select(3.0f, 1080.0f, 1000.0, imageryDefault, terrainDefault);
+  const TileLodSelection tallViewport = select(75.0f, 43'200.0f, 1000.0, imageryDefault, terrainDefault);
+  const TileLodSelection highCamera = select(75.0f, 1080.0f, 5000.0, imageryDefault, terrainDefault);
+  expect(
+    maxLeafLevel(narrowFov.imageryTargets) > maxLeafLevel(baselineNear.imageryTargets),
+    "narrower fov refines imagery deeper");
+  expect(
+    maxLeafLevel(tallViewport.imageryTargets) > maxLeafLevel(baselineNear.imageryTargets),
+    "taller viewport refines imagery deeper");
+  expect(
+    maxLeafLevel(baselineNear.imageryTargets) > maxLeafLevel(highCamera.imageryTargets), "higher camera stays coarser");
 }
 
 void testEarthCamera()
@@ -809,17 +925,16 @@ void testEarthCamera()
   // Regression: post-construction target assignment must not ease toward the default zero
   // (default member initializers captured the default-constructed state).
   expect(glm::distance(start.target, startTarget) < 1.0e-3, "start target survives first update");
-  const std::vector<NodeCoords> startLeaves = TileLodSelector().selectVisibleLeaves(start);
-  expect(!startLeaves.empty(), "start pose selects visible leaves");
-  if (!startLeaves.empty())
+  const TileLodSelection startSelection = TileLodSelector().selectVisibleTiles(
+    start,
+    {.maxScreenSpaceErrorPx = 8.0, .maxLevel = MAPBOX_DEFAULT_MAX_ZOOM},
+    {.maxScreenSpaceErrorPx = 4.0, .maxLevel = TERRARIUM_MAX_ZOOM});
+  expect(!startSelection.imageryTargets.empty(), "start pose selects imagery targets");
+  if (!startSelection.imageryTargets.empty())
   {
-    std::uint32_t maxLeaf = 0;
-    for (const NodeCoords& leaf : startLeaves)
-    {
-      maxLeaf = std::max(maxLeaf, leaf.level);
-    }
-    expect(maxLeaf <= MAPBOX_DEFAULT_MAX_ZOOM, "start pose leaves are at a fetchable zoom");
-    expect(maxLeaf >= 6, "start pose is not zoomed out to an empty globe");
+    const std::uint32_t maxImageryTarget = maxLeafLevel(startSelection.imageryTargets);
+    expect(maxImageryTarget <= MAPBOX_DEFAULT_MAX_ZOOM, "start imagery targets are at a fetchable zoom");
+    expect(maxImageryTarget >= 6, "start pose is not zoomed out to an empty globe");
   }
 }
 
@@ -1734,14 +1849,15 @@ void testFlyby()
 
   entt::registry registry;
   TileManager tileManager;
-  TileFetchConfig fetchConfig;
+  TileManagerConfig config;
+  TileFetchConfig& fetchConfig = config.imageryFetch;
   fetchConfig.cacheRoot = tileRoot;                      // pre-populated fixtures serve as the local tile store
   fetchConfig.maxCacheBytes = 8ull * 1024 * 1024 * 1024; // offline; never evict the fixture tree
-  TileFetchConfig elevationConfig;
+  TileFetchConfig& elevationConfig = config.elevationFetch;
   elevationConfig.cacheRoot = ATLASIUM_TEST_ELEVATION_ROOT;
   elevationConfig.fileExtension = ".png";
   elevationConfig.maxCacheBytes = 8ull * 1024 * 1024 * 1024; // offline; never evict the fixture tree
-  tileManager.init(&registry, &allocator, std::move(fetchConfig), std::move(elevationConfig));
+  tileManager.init(&registry, &allocator, std::move(config));
   const bool elevationFixtures = std::filesystem::exists(ATLASIUM_TEST_ELEVATION_ROOT);
 
   Camera camera;
@@ -1750,24 +1866,22 @@ void testFlyby()
   camera.viewportHeight = 1080.0f;
   camera.near = 1.0f;
 
-  // Stress sweep: a serpentine across the whole downloaded fixture area bbox,
-  // with the camera facing the direction of travel. The LOD selector refines a tile while
-  // its Cesium-style screen-space error exceeds MAX_SCREEN_SPACE_ERROR_PX (16.0):
-  // SSE = geometricError * viewportHeight / (distance * 2*tan(fov/2)), distance =
-  // max(0, |cam - tileSphere.center| - radius). At 90 m altitude this descends to
-  // level-19 leaves (~76 m tiles) near the nadir (pure-math measurement 2026-09 with
-  // SSE 16.0 and MAX_DEPTH 21: max leaf 19; z20/21 leaves need the camera within ~35 m
-  // of the tile sphere, below the camera clamp's MIN_ALTITUDE), so the sweep touches
-  // tens of thousands of distinct high-LOD tiles; the cumulative load exceeds the
-  // 256 MB residency budget, cycling LRU eviction, and a 400-frame hold at the end
-  // lets the pipeline drain. The elevation pipeline runs in parallel from the
-  // eskisehir_terrarium fixtures (no auth, offline cache), rebuilding displaced
-  // geometry as sources arrive. Measured 2026-08 (elevation fixtures present, earlier
-  // calibration SSE 32.0 / MAX_DEPTH 19 / maxNetworkZoom 16): ≈16.3k imagery tiles
-  // loaded (1,024 resident), 248 terrarium heightfields loaded with 404s treated as
-  // retryable coverage gaps (upsampled from the real ancestor, never baked as 0 m),
-  // whole binary ≈36 s. The asserted floors below are conservative under the new
-  // calibration (deeper refinement only adds tiles); re-measure before tightening.
+  // Stress sweep: a serpentine across the whole downloaded fixture area bbox, with the camera
+  // facing the direction of travel. Tile selection applies independent Cesium-style SSE policies:
+  // imagery targets use 8 px through z21, terrain targets use 4 px through z15, and render
+  // geometry follows their finer partition. At 90 m altitude imagery refinement drives the
+  // high-detail traffic beyond the terrain z15 ceiling, while terrarium sources remain capped at
+  // their own target depth. SSE = geometricError * viewportHeight /
+  // (distance * 2*tan(fov/2)), distance = max(0, |cam - tileSphere.center| - radius). The sweep
+  // touches tens of thousands of desired imagery targets; per-frame admission keeps the active
+  // source cut within 1008 slots, while cumulative movement still exceeds the 256 MiB residency
+  // budget and cycles LRU eviction. A 400-frame hold at the end lets the pipeline drain. The
+  // elevation pipeline runs in parallel from the eskisehir_terrarium fixtures (no auth, offline
+  // cache), rebuilding displaced geometry as sources arrive. Measured 2026-08 (elevation fixtures
+  // present, earlier calibration): ≈16.3k imagery tiles loaded (1,024 resident under the 256 MiB
+  // texture budget), 248 terrarium heightfields loaded with 404s treated as retryable coverage
+  // gaps (upsampled from the real ancestor, never baked as 0 m), whole binary ≈36 s. The asserted
+  // floors below are conservative under the new calibration; re-measure before tightening.
   constexpr double kMinLat = 39.740466;
   constexpr double kMaxLat = 39.81863;
   constexpr double kMinLon = 30.467101;
@@ -1834,8 +1948,8 @@ void testFlyby()
   expect(stats.textureBytes <= TileStreamer::MAX_RESIDENT_TEXTURE_BYTES, "fly-by: resident byte budget respected");
   // The sweep's camera flies 90 m above the ellipsoid while the Eskişehir fixture terrain rises
   // 768-1024 m, so the camera is inside the displaced ground and only the tiles around it remain
-  // visible (measured 316 distinct 2026-08). The streamer is still fully stressed: loaded=16267,
-  // resident hits the 1024-texture budget, and LRU eviction cycles (loaded > resident).
+  // visible (measured 316 distinct 2026-08). Source admission reserves 16 transition slots below
+  // the 1024-texture budget; cumulative movement still cycles LRU (loaded > resident).
   expect(seenVisible.size() >= 158, "fly-by: sweep visits distinct tiles");
   expect(framesWithVisible >= 4000, "fly-by: tiles visible during most of the sweep");
   expect(stats.loaded > stats.resident, "fly-by: load exceeds residency, cycling LRU eviction");
@@ -1843,8 +1957,9 @@ void testFlyby()
   if (elevationFixtures)
   {
     const ElevationStreamerStats elevation = tileManager.elevationStats();
-    // Measured 2026-08 at the 90 m sweep: loaded=248, resident=256 (full 64 MiB budget);
-    // floors at ~half the measured values per repo threshold policy.
+    // Measured 2026-08 at the 90 m sweep: loaded=248, resident=256. Floors stay at roughly
+    // half the measured values per repository threshold policy; high-detail interactive views
+    // retain a larger heightfield working set.
     expect(elevation.loaded >= 124, "fly-by: real terrarium PNGs decoded");
     expect(elevation.resident >= 128, "fly-by: elevation heightfields stay resident");
     expect(

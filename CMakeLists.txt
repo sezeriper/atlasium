@@ -143,6 +143,7 @@ add_executable(atlasium
 )
 target_compile_definitions(atlasium PRIVATE
   RMLUI_SDL_VERSION_MAJOR=3
+  ATLASIUM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
   $<$<CONFIG:Debug>:DEBUG>
   $<$<CONFIG:Release>:NDEBUG>
 )

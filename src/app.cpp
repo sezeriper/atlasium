@@ -7,6 +7,50 @@
 
 using namespace atl;
 
+namespace
+{
+ui::OverlaySourceStats toOverlayStats(const TileStreamerStats& stats)
+{
+  ui::OverlaySourceStats out;
+  out.submitted = stats.submitted;
+  out.loaded = stats.loaded;
+  out.failures = stats.failures;
+  out.dropped = stats.queueDrops;
+  out.cacheHits = stats.cacheHits;
+  out.cacheWrites = stats.cacheWrites;
+  out.notFound = stats.notFound;
+  out.networkRequests = stats.networkRequests;
+  out.networkBytes = stats.networkBytes;
+  out.resident = stats.resident;
+  out.residentBytes = stats.textureBytes;
+  out.cacheBytes = stats.cacheBytes;
+  return out;
+}
+
+ui::OverlaySourceStats toOverlayStats(const ElevationStreamerStats& stats)
+{
+  ui::OverlaySourceStats out;
+  out.submitted = stats.submitted;
+  out.loaded = stats.loaded;
+  out.failures = stats.failures;
+  out.dropped = stats.queueDrops;
+  out.cacheHits = stats.cacheHits;
+  out.cacheWrites = stats.cacheWrites;
+  out.notFound = stats.notFound;
+  out.networkRequests = stats.networkRequests;
+  out.networkBytes = stats.networkBytes;
+  out.resident = stats.resident;
+  out.residentBytes = stats.residentBytes;
+  out.cacheBytes = stats.cacheBytes;
+  return out;
+}
+
+ui::OverlayStats toOverlayStats(const TileStreamerStats& imagery, const ElevationStreamerStats& terrain)
+{
+  return {.imagery = toOverlayStats(imagery), .terrain = toOverlayStats(terrain)};
+}
+} // namespace
+
 SDL_FPoint App::toPixelCoordinates(float x, float y) const
 {
   int logicalW = 0;
@@ -49,7 +93,8 @@ SDL_AppResult App::init()
     camera.viewportHeight = static_cast<float>(pixelHeight);
     camera.update(0.0); // Establish the pose before the first frame.
 
-    TileFetchConfig fetchConfig;
+    TileManagerConfig config;
+    TileFetchConfig& fetchConfig = config.imageryFetch;
     const char* token = SDL_getenv("MAPBOX_ACCESS_TOKEN");
     if (token != NULL)
     {
@@ -79,8 +124,12 @@ SDL_AppResult App::init()
       SDL_Log(
         "Streaming Mapbox imagery: tileset=%s maxZoom=%u", fetchConfig.tilesetId.c_str(), fetchConfig.maxNetworkZoom);
     }
+    const ui::TileDetailSse initialDetailSse{
+      .imagery = config.imageryDetail.maxScreenSpaceErrorPx,
+      .terrain = config.terrainDetail.maxScreenSpaceErrorPx,
+    };
 
-    tileManager.init(&registry, &allocator, std::move(fetchConfig));
+    tileManager.init(&registry, &allocator, std::move(config));
 
     if (renderer.initDebugSphere(allocator) != SDL_APP_CONTINUE)
     {
@@ -94,7 +143,7 @@ SDL_AppResult App::init()
     const std::string attribution =
       networkEnabled ? std::string(MAPBOX_ATTRIBUTION_TEXT) + " \u00B7 " + std::string(TERRARIUM_ATTRIBUTION_TEXT)
                      : std::string(TERRARIUM_ATTRIBUTION_TEXT);
-    overlay.loadAttribution(attribution);
+    overlay.load(attribution, initialDetailSse);
     SDL_Log("Imagery attribution: %s", MAPBOX_ATTRIBUTION_TEXT.data());
     SDL_Log("Elevation attribution: %s", TERRARIUM_ATTRIBUTION_TEXT.data());
   }
@@ -204,9 +253,13 @@ SDL_AppResult App::update()
   lastFrame_ = current;
 
   camera.update(dt);
+  if (const std::optional<ui::TileDetailSse> detailSse = overlay.takeDetailSse())
+  {
+    tileManager.setDetailSse(detailSse->imagery, detailSse->terrain);
+  }
 
   tileManager.update(camera, now());
-  overlay.update();
+  overlay.update(toOverlayStats(tileManager.stats(), tileManager.elevationStats()));
 
   return SDL_APP_CONTINUE;
 }

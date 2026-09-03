@@ -7,7 +7,6 @@
 #include <glm/gtx/norm.hpp>
 
 #include <algorithm>
-#include <limits>
 #include <optional>
 #include <span>
 #include <unordered_map>
@@ -21,27 +20,22 @@ class TilePlanner
 public:
   template <typename AssetView>
   TilePlan plan(
-    std::span<const NodeCoords> leaves,
-    const AssetView& assets,
-    const glm::dvec3& cameraPosition,
-    TimePoint now,
-    std::uint32_t maxSourceLevel = std::numeric_limits<std::uint32_t>::max()) const
+    std::span<const NodeCoords> targets, const AssetView& assets, const glm::dvec3& cameraPosition, TimePoint now) const
   {
     TilePlan output;
-    output.visibleTiles.reserve(leaves.size());
+    output.resolvedTargets.reserve(targets.size());
     std::unordered_map<NodeCoords, TileRequest, NodeCoordsHasher> requests;
 
-    for (const NodeCoords leaf : leaves)
+    for (const NodeCoords target : targets)
     {
-      const std::uint32_t targetLevel = std::min(leaf.level, maxSourceLevel);
       std::optional<NodeCoords> source;
-      for (std::uint32_t level = targetLevel; level > 0; --level)
+      for (std::uint32_t level = target.level; level > 0; --level)
       {
-        const NodeCoords candidate{level, leaf.x >> (leaf.level - level), leaf.y >> (leaf.level - level)};
+        const NodeCoords candidate{level, target.x >> (target.level - level), target.y >> (target.level - level)};
         if (assets.isResident(candidate))
         {
           source = candidate;
-          output.visibleTiles.push_back({.geometry = leaf, .textureSource = candidate});
+          output.resolvedTargets.push_back({.target = target, .source = candidate});
           break;
         }
       }
@@ -49,9 +43,9 @@ public:
       const std::uint32_t firstRequestedLevel = source.has_value() ? source->level + 1 : 1;
       const TileRequestClass requestClass =
         source.has_value() ? TileRequestClass::Refinement : TileRequestClass::Fallback;
-      for (std::uint32_t level = firstRequestedLevel; level <= targetLevel; ++level)
+      for (std::uint32_t level = firstRequestedLevel; level <= target.level; ++level)
       {
-        const NodeCoords candidate{level, leaf.x >> (leaf.level - level), leaf.y >> (leaf.level - level)};
+        const NodeCoords candidate{level, target.x >> (target.level - level), target.y >> (target.level - level)};
         if (!assets.canRequest(candidate, now))
         {
           continue;

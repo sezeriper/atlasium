@@ -2,7 +2,6 @@
 
 #include "streamer_core.hpp"
 #include "tile_asset_store.hpp"
-#include "tile_decode_pool.hpp"
 #include "tile_fetch_pool.hpp"
 #include "tile_streaming_types.hpp"
 
@@ -29,13 +28,19 @@ struct TileStreamerStats
   std::uint64_t cacheWrites = 0;
   std::uint64_t cacheHits = 0;
   std::uint64_t notFound = 0;
+  std::size_t cacheBytes = 0; // on-disk cache size estimate
 };
 
-class TileStreamer : public StreamerCore<gpu::TextureHandle>
+class TileStreamer: public StreamerCore<gpu::TextureHandle>
 {
 public:
-  static constexpr std::size_t MAX_RESIDENT_TEXTURE_BYTES = 256 * 1024 * 1024;
+  static constexpr std::size_t MAX_RESIDENT_TEXTURE_BYTES = 1024 * 1024 * 1024;
   static constexpr std::size_t MAX_UPLOAD_BYTES_PER_FRAME = 8 * TILE_RGBA_BYTES;
+  // Eviction protects sources used in the current and previous frame. Reserve both upload
+  // batches so a refinement result can replace its coarser source without filling every slot
+  // with protected textures. The LOD selector coarsens only source targets beyond this count.
+  static constexpr std::size_t MAX_SOURCE_TILES =
+    MAX_RESIDENT_TEXTURE_BYTES / TILE_RGBA_BYTES - 2 * (MAX_UPLOAD_BYTES_PER_FRAME / TILE_RGBA_BYTES);
 
   void init(gpu::Allocator* allocator, std::size_t workerCount, TileFetchConfig fetchConfig);
   void start();

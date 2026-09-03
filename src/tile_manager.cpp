@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstring>
 #include <unordered_map>
 
@@ -49,24 +50,44 @@ std::optional<NodeCoords> resolveElevationSource(
   return std::nullopt;
 }
 
-void TileManager::init(
-  entt::registry* registry, gpu::Allocator* allocator, TileFetchConfig fetchConfig, TileFetchConfig elevationConfig)
+void TileManager::init(entt::registry* registry, gpu::Allocator* allocator, TileManagerConfig config)
 {
   assert(registry != nullptr);
   assert(allocator != nullptr);
   registry_ = registry;
   allocator_ = allocator;
-  streamer_.init(allocator, TileDecodePool::defaultWorkerCount(), std::move(fetchConfig));
-  streamer_.start();
-  elevationStreamer_.init(2, std::move(elevationConfig));
+  imageryDetail_ = config.imageryDetail;
+  terrainDetail_ = config.terrainDetail;
+  imageryDetail_.maxSourceTiles = std::min(imageryDetail_.maxSourceTiles, TileStreamer::MAX_SOURCE_TILES);
+  terrainDetail_.maxSourceTiles = std::min(terrainDetail_.maxSourceTiles, ElevationStreamer::MAX_SOURCE_TILES);
+  SDL_Log(
+    "Tile detail: imagerySSE=%.1f maxLevel=%u maxSources=%zu "
+    "terrainSSE=%.1f maxLevel=%u maxSources=%zu",
+    imageryDetail_.maxScreenSpaceErrorPx,
+    imageryDetail_.maxLevel,
+    imageryDetail_.maxSourceTiles,
+    terrainDetail_.maxScreenSpaceErrorPx,
+    terrainDetail_.maxLevel,
+    terrainDetail_.maxSourceTiles);
+  imageryStreamer_.init(allocator, TileDecodePool::defaultWorkerCount(), std::move(config.imageryFetch));
+  imageryStreamer_.start();
+  elevationStreamer_.init(2, std::move(config.elevationFetch));
   elevationStreamer_.start();
 
   registry_->group<component::Position, component::VertexBuffer, component::Texture, component::UVTransform>();
 }
 
+void TileManager::setDetailSse(double imagerySse, double terrainSse)
+{
+  assert(std::isfinite(imagerySse) && imagerySse > 0.0);
+  assert(std::isfinite(terrainSse) && terrainSse > 0.0);
+  imageryDetail_.maxScreenSpaceErrorPx = imagerySse;
+  terrainDetail_.maxScreenSpaceErrorPx = terrainSse;
+}
+
 void TileManager::cleanup()
 {
-  streamer_.stop();
+  imageryStreamer_.stop();
   elevationStreamer_.stop();
   geometryCache_.clear([this](NodeCoords, GeometryEntry entry) { destroyGeometry(entry.entity); });
 }
@@ -75,25 +96,38 @@ void TileManager::update(const Camera& camera, TimePoint now)
 {
   registry_->clear<component::Visible>();
   ++frame_;
-  streamer_.drainResults(frame_, now);
+  imageryStreamer_.drainResults(frame_, now);
   elevationStreamer_.drainResults(frame_, now);
 
-  const std::vector<NodeCoords> leaves = lodSelector_.selectVisibleLeaves(camera);
-  const TilePlan plan = planner_.plan(leaves, streamer_.assets(), camera.position, now);
+  const TileLodSelection selection = lodSelector_.selectVisibleTiles(camera, imageryDetail_, terrainDetail_);
+  const TilePlan imageryPlan = planner_.plan(selection.imageryTargets, imageryStreamer_.assets(), camera.position, now);
   const TilePlan elevationPlan =
-    planner_.plan(leaves, elevationStreamer_.assets(), camera.position, now, TERRARIUM_MAX_ZOOM);
+    planner_.plan(selection.terrainTargets, elevationStreamer_.assets(), camera.position, now);
   const Frustum frustum = createFrustum(camera);
 
-  std::unordered_map<NodeCoords, NodeCoords, NodeCoordsHasher> heightSources;
-  heightSources.reserve(elevationPlan.visibleTiles.size());
-  for (const PlannedTile& planned : elevationPlan.visibleTiles)
+  std::unordered_map<NodeCoords, NodeCoords, NodeCoordsHasher> imagerySources;
+  imagerySources.reserve(imageryPlan.resolvedTargets.size());
+  for (const PlannedTile& planned : imageryPlan.resolvedTargets)
   {
-    heightSources.emplace(planned.geometry, planned.textureSource);
+    imagerySources.emplace(planned.target, planned.source);
   }
 
-  for (const PlannedTile& plannedTile : plan.visibleTiles)
+  std::unordered_map<NodeCoords, NodeCoords, NodeCoordsHasher> heightSources;
+  heightSources.reserve(elevationPlan.resolvedTargets.size());
+  for (const PlannedTile& planned : elevationPlan.resolvedTargets)
   {
-    const auto heightEntry = heightSources.find(plannedTile.geometry);
+    heightSources.emplace(planned.target, planned.source);
+  }
+
+  for (const TileRenderSelection& renderTile : selection.renderTiles)
+  {
+    const auto imageryEntry = imagerySources.find(renderTile.imageryTarget);
+    if (imageryEntry == imagerySources.end())
+    {
+      continue;
+    }
+
+    const auto heightEntry = heightSources.find(renderTile.terrainTarget);
     std::optional<NodeCoords> heightSource;
     if (heightEntry != heightSources.end())
     {
@@ -107,15 +141,15 @@ void TileManager::update(const Camera& camera, TimePoint now)
       }
     }
     const NodeCoords* usedHeightSource = heightSource.has_value() ? &*heightSource : nullptr;
-    const entt::entity entity = ensureGeometry(plannedTile.geometry, now, usedHeightSource);
+    const entt::entity entity = ensureGeometry(renderTile.geometry, now, usedHeightSource);
     if (entity == entt::null)
     {
       SDL_LogError(
         SDL_LOG_CATEGORY_APPLICATION,
         "Failed to ensure geometry for tile %u,%u at level %u",
-        plannedTile.geometry.x,
-        plannedTile.geometry.y,
-        plannedTile.geometry.level);
+        renderTile.geometry.x,
+        renderTile.geometry.y,
+        renderTile.geometry.level);
       continue;
     }
 
@@ -126,16 +160,17 @@ void TileManager::update(const Camera& camera, TimePoint now)
       continue;
     }
 
-    assert(streamer_.assets().isResident(plannedTile.textureSource));
-    const gpu::TextureHandle& sourceTexture = *streamer_.texture(plannedTile.textureSource);
+    assert(imageryStreamer_.assets().isResident(imageryEntry->second));
+    const gpu::TextureHandle& sourceTexture = *imageryStreamer_.texture(imageryEntry->second);
     registry_->emplace_or_replace<component::Texture>(entity, sourceTexture.texture);
     registry_->emplace_or_replace<component::UVTransform>(
-      entity, calculateTileUVTransform(plannedTile.geometry, plannedTile.textureSource));
+      entity, calculateTileUVTransform(renderTile.geometry, imageryEntry->second));
     registry_->emplace<component::Visible>(entity);
-    streamer_.touch(plannedTile.textureSource, frame_);
+    imageryStreamer_.touch(imageryEntry->second, frame_);
   }
 
-  streamer_.submit(plan.requests, now);
+  imageryStreamer_.submit(imageryPlan.requests, now);
+
   elevationStreamer_.submit(elevationPlan.requests, now);
   allocator_->upload();
   logStreamerStats(now);
@@ -239,7 +274,7 @@ void TileManager::logStreamerStats(TimePoint now)
   }
 
   lastStatsLog_ = now;
-  const TileStreamerStats stats = streamer_.stats();
+  const TileStreamerStats stats = imageryStreamer_.stats();
   SDL_Log(
     "TileStreamer: submitted=%llu loaded=%llu failures=%llu queue_drops=%llu stale=%llu upload_failures=%llu "
     "outstanding=%zu resident=%zu texture_mib=%.1f",

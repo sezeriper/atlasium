@@ -2,17 +2,22 @@
 
 #include "culling.hpp"
 #include "lru_cache.hpp"
-#include "mapbox_tiles.hpp"
-#include "terrarium.hpp"
+#include "math.hpp"
 #include "tile_generator.hpp"
-#include "tile_streaming_types.hpp"
 #include "time.hpp"
 
 #include <glm/gtx/norm.hpp>
 
+#include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
 
 namespace atl
 {
@@ -20,7 +25,6 @@ namespace atl
 namespace
 {
 
-constexpr double MAX_SCREEN_SPACE_ERROR_PX = 8.0;
 constexpr double MIN_DISTANCE_METERS = 1e-4; // div-by-zero guard; mirrors CesiumMath.EPSILON7 clamping
 
 // Projected error, in pixels, of a tile with intrinsic geometricError when viewed from distance under camera.
@@ -117,61 +121,234 @@ LooseCullingVolume looseCullingVolume(NodeCoords coords, TimePoint now)
   return volume;
 }
 
+NodeCoords ancestorAtLevel(NodeCoords coords, std::uint32_t level)
+{
+  assert(level >= 1 && level <= coords.level);
+  const std::uint32_t shift = coords.level - level;
+  return {level, coords.x >> shift, coords.y >> shift};
+}
+
+template <NodeCoords TileRenderSelection::* Target>
+void limitSourceTargets(
+  std::vector<NodeCoords>& targets,
+  std::vector<TileRenderSelection>& renderTiles,
+  std::size_t maxSourceTiles,
+  const glm::dvec3& cameraPosition,
+  TimePoint cacheNow)
+{
+  if (targets.size() <= maxSourceTiles)
+  {
+    return;
+  }
+
+  // First guarantee complete coverage with the deepest uniform ancestor level that fits.
+  // Then spend every remaining slot on exact desired targets, nearest first. Overlapping base
+  // ancestors and exact descendants are intentional: far render tiles retain coarse coverage
+  // while near tiles approach the requested SSE. Render geometry remains unchanged.
+  std::vector<NodeCoords> desiredTargets = std::move(targets);
+  std::uint32_t baseLevel = 1;
+  for (const NodeCoords target : desiredTargets)
+  {
+    baseLevel = std::max(baseLevel, target.level);
+  }
+
+  std::unordered_set<NodeCoords, NodeCoordsHasher> baseTargets;
+  baseTargets.reserve(desiredTargets.size());
+  for (;;)
+  {
+    baseTargets.clear();
+    for (const NodeCoords target : desiredTargets)
+    {
+      baseTargets.insert(ancestorAtLevel(target, std::min(target.level, baseLevel)));
+    }
+    if (baseTargets.size() <= maxSourceTiles || baseLevel == 1)
+    {
+      break;
+    }
+    --baseLevel;
+  }
+  assert(baseTargets.size() <= maxSourceTiles);
+
+  struct RankedTarget
+  {
+    NodeCoords coords;
+    double distanceSq;
+  };
+  std::vector<RankedTarget> rankedTargets;
+  rankedTargets.reserve(desiredTargets.size());
+  for (const NodeCoords target : desiredTargets)
+  {
+    const LooseCullingVolume volume = looseCullingVolume(target, cacheNow);
+    rankedTargets.push_back({target, glm::distance2(cameraPosition, volume.sphere.position)});
+  }
+  std::sort(
+    rankedTargets.begin(),
+    rankedTargets.end(),
+    [](const RankedTarget& lhs, const RankedTarget& rhs)
+    {
+      if (lhs.distanceSq != rhs.distanceSq)
+      {
+        return lhs.distanceSq < rhs.distanceSq;
+      }
+      if (lhs.coords.level != rhs.coords.level)
+      {
+        return lhs.coords.level > rhs.coords.level;
+      }
+      if (lhs.coords.x != rhs.coords.x)
+      {
+        return lhs.coords.x < rhs.coords.x;
+      }
+      return lhs.coords.y < rhs.coords.y;
+    });
+
+  std::unordered_set<NodeCoords, NodeCoordsHasher> admittedTargets = std::move(baseTargets);
+  std::unordered_map<NodeCoords, NodeCoords, NodeCoordsHasher> assignments;
+  assignments.reserve(desiredTargets.size());
+  for (const RankedTarget ranked : rankedTargets)
+  {
+    const NodeCoords base = ancestorAtLevel(ranked.coords, std::min(ranked.coords.level, baseLevel));
+    NodeCoords admitted = base;
+    if (ranked.coords != base && admittedTargets.size() < maxSourceTiles)
+    {
+      const auto [_, inserted] = admittedTargets.insert(ranked.coords);
+      assert(inserted);
+      admitted = ranked.coords;
+    }
+    assignments.emplace(ranked.coords, admitted);
+  }
+
+  targets.reserve(admittedTargets.size());
+  for (const NodeCoords target : admittedTargets)
+  {
+    targets.push_back(target);
+  }
+  std::sort(
+    targets.begin(),
+    targets.end(),
+    [](const NodeCoords lhs, const NodeCoords rhs)
+    {
+      if (lhs.level != rhs.level)
+      {
+        return lhs.level < rhs.level;
+      }
+      if (lhs.x != rhs.x)
+      {
+        return lhs.x < rhs.x;
+      }
+      return lhs.y < rhs.y;
+    });
+
+  for (TileRenderSelection& renderTile : renderTiles)
+  {
+    const auto assignment = assignments.find(renderTile.*Target);
+    assert(assignment != assignments.end());
+    renderTile.*Target = assignment->second;
+  }
+}
+
 } // namespace
 
-std::vector<NodeCoords> TileLodSelector::selectVisibleLeaves(const Camera& camera) const
+TileLodSelection TileLodSelector::selectVisibleTiles(
+  const Camera& camera, TileLodPolicy imageryPolicy, TileLodPolicy terrainPolicy) const
 {
   assert(camera.viewportHeight > 0.0f);
-  // Geometry refinement bottom: keep it at the imagery tileset maximum so texture sources as deep
-  // as MAPBOX_DEFAULT_MAX_ZOOM are reachable (the planner requests up to the leaf level, and the
-  // fetch pool refuses anything above maxNetworkZoom).
-  constexpr std::uint32_t MAX_DEPTH = MAPBOX_DEFAULT_MAX_ZOOM;
+  assert(std::isfinite(imageryPolicy.maxScreenSpaceErrorPx) && imageryPolicy.maxScreenSpaceErrorPx > 0.0);
+  assert(std::isfinite(terrainPolicy.maxScreenSpaceErrorPx) && terrainPolicy.maxScreenSpaceErrorPx > 0.0);
+  assert(imageryPolicy.maxLevel >= 1 && imageryPolicy.maxLevel <= 31);
+  assert(terrainPolicy.maxLevel >= 1 && terrainPolicy.maxLevel <= 31);
+  assert(imageryPolicy.maxSourceTiles >= 4);
+  assert(terrainPolicy.maxSourceTiles >= 4);
+
   const glm::dvec3 cameraPosition = camera.position;
   const Frustum frustum = createFrustum(camera);
+  const TimePoint cacheNow = now();
+  TileLodSelection selection;
 
-  QuadTree quadtree;
-  quadtree.build(
-    [cameraPosition, frustum, &camera](NodeCoords coords)
+  auto visit = [&](
+                 auto&& self,
+                 NodeCoords coords,
+                 std::optional<NodeCoords> imageryTarget,
+                 std::optional<NodeCoords> terrainTarget) -> bool
+  {
+    if (coords.level == 0)
     {
-      if (coords.level == MAX_DEPTH)
+      bool emitted = false;
+      for (std::uint32_t y = 0; y < 2; ++y)
       {
-        return false;
+        for (std::uint32_t x = 0; x < 2; ++x)
+        {
+          emitted |= self(self, {1, x, y}, std::nullopt, std::nullopt);
+        }
       }
-      if (coords.level < 1)
-      {
-        return true;
-      }
+      return emitted;
+    }
 
-      const LooseCullingVolume volume = looseCullingVolume(coords, now());
-      if (isOccluded(cameraPosition, frustum, volume.paddedSphere, volume.horizonCullingPoint))
-      {
-        return false;
-      }
-
-      // TileBoundingSphere.distanceToCamera: distance to the nearest point of the sphere; 0 = inside → hard refine.
-      const double distance =
-        glm::max(0.0, glm::distance(cameraPosition, volume.sphere.position) - volume.sphere.radius);
-      const double geometricError = tileGeometricError(volume.sphere.radius);
-      return computeScreenSpaceError(geometricError, distance, camera) > MAX_SCREEN_SPACE_ERROR_PX;
-    });
-
-  std::vector<NodeCoords> leaves;
-  quadtree.traverseLeaves(
-    [&leaves, cameraPosition, frustum](NodeCoords coords)
+    const LooseCullingVolume volume = looseCullingVolume(coords, cacheNow);
+    if (isOccluded(cameraPosition, frustum, volume.paddedSphere, volume.horizonCullingPoint))
     {
-      if (coords.level < 1)
-      {
-        return;
-      }
+      return false;
+    }
 
-      const LooseCullingVolume volume = looseCullingVolume(coords, now());
-      if (!isOccluded(cameraPosition, frustum, volume.paddedSphere, volume.horizonCullingPoint))
-      {
-        leaves.push_back(coords);
-      }
-    });
+    // TileBoundingSphere.distanceToCamera: distance to the nearest point of the sphere; 0 = inside → hard refine.
+    const double distance = glm::max(0.0, glm::distance(cameraPosition, volume.sphere.position) - volume.sphere.radius);
+    const double sse = computeScreenSpaceError(tileGeometricError(volume.sphere.radius), distance, camera);
+    const bool imageryStops =
+      imageryTarget.has_value() || coords.level == imageryPolicy.maxLevel || sse <= imageryPolicy.maxScreenSpaceErrorPx;
+    const bool terrainStops =
+      terrainTarget.has_value() || coords.level == terrainPolicy.maxLevel || sse <= terrainPolicy.maxScreenSpaceErrorPx;
+    const bool imageryTargetStarts = imageryStops && !imageryTarget.has_value();
+    const bool terrainTargetStarts = terrainStops && !terrainTarget.has_value();
+    const NodeCoords selectedImagery = imageryTarget.value_or(coords);
+    const NodeCoords selectedTerrain = terrainTarget.value_or(coords);
 
-  return leaves;
+    if (imageryStops && terrainStops)
+    {
+      selection.renderTiles.push_back(
+        {.geometry = coords, .imageryTarget = selectedImagery, .terrainTarget = selectedTerrain});
+      if (imageryTargetStarts)
+      {
+        selection.imageryTargets.push_back(coords);
+      }
+      if (terrainTargetStarts)
+      {
+        selection.terrainTargets.push_back(coords);
+      }
+      return true;
+    }
+
+    bool emitted = false;
+    for (std::uint32_t y = 0; y < 2; ++y)
+    {
+      for (std::uint32_t x = 0; x < 2; ++x)
+      {
+        // Carry the ORIGINAL stop node onward: imageryStops is true for carried stops too, and
+        // re-basing to the current (deeper) node would make render tiles reference a target that
+        // was never recorded or requested — every source lookup would miss and the tile is skipped.
+        emitted |= self(
+          self,
+          {coords.level + 1, coords.x * 2 + x, coords.y * 2 + y},
+          imageryStops ? std::optional<NodeCoords>(imageryTarget.value_or(coords)) : imageryTarget,
+          terrainStops ? std::optional<NodeCoords>(terrainTarget.value_or(coords)) : terrainTarget);
+      }
+    }
+
+    if (imageryTargetStarts)
+    {
+      selection.imageryTargets.push_back(coords);
+    }
+    if (terrainTargetStarts)
+    {
+      selection.terrainTargets.push_back(coords);
+    }
+    return emitted;
+  };
+
+  visit(visit, {0, 0, 0}, std::nullopt, std::nullopt);
+  limitSourceTargets<&TileRenderSelection::imageryTarget>(
+    selection.imageryTargets, selection.renderTiles, imageryPolicy.maxSourceTiles, cameraPosition, cacheNow);
+  limitSourceTargets<&TileRenderSelection::terrainTarget>(
+    selection.terrainTargets, selection.renderTiles, terrainPolicy.maxSourceTiles, cameraPosition, cacheNow);
+  return selection;
 }
 
 } // namespace atl

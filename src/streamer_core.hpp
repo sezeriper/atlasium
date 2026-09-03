@@ -85,6 +85,7 @@ protected:
     stats.cacheWrites = fetch.cacheWrites;
     stats.cacheHits = fetch.cacheHits;
     stats.notFound = fetch.notFound;
+    stats.cacheBytes = fetch.cacheBytes;
   }
 
   // Shared pool lifecycle. defaultCacheSubdir: "mapbox_cache" (imagery) or "terrarium_cache" (elevation).

@@ -30,13 +30,13 @@ struct TileRequest
 
 struct PlannedTile
 {
-  NodeCoords geometry;
-  NodeCoords textureSource;
+  NodeCoords target;
+  NodeCoords source;
 };
 
 struct TilePlan
 {
-  std::vector<PlannedTile> visibleTiles;
+  std::vector<PlannedTile> resolvedTargets;
   std::vector<TileRequest> requests;
 };
 

@@ -1,0 +1,75 @@
+<rml>
+<head>
+  <style>
+    body { margin: 0; padding: 0; width: 100vw; height: 100vh; position: relative; pointer-events: none; }
+    #tile-detail {
+      position: absolute; top: 16dp; right: 16dp; width: 336dp;
+      padding: 14dp 16dp 16dp;
+      border-radius: 6dp; background-color: rgba(12, 18, 28, 220); color: #f4f7fb;
+      font-family: Lato; pointer-events: auto;
+    }
+    #tile-detail h1 { display: block; margin: 0 0 3dp; font-size: 16dp; }
+    #tile-detail p { display: block; margin: 0 0 14dp; color: #b7c1ce; font-size: 12dp; line-height: 16dp; }
+    .detail-row { margin-top: 12dp; }
+    .detail-row label { display: block; margin-bottom: 5dp; font-size: 13dp; }
+    .detail-row span { float: right; color: #7dc7ff; }
+    #tile-detail input.range { width: 100%; height: 18dp; }
+    #tile-detail input.range slidertrack { height: 4dp; margin-top: 7dp; background-color: #435064; }
+    #tile-detail input.range sliderprogress { height: 4dp; background-color: #3b99df; }
+    #tile-detail input.range sliderbar { width: 12dp; height: 12dp; margin-top: -4dp; border-radius: 6dp; background-color: #e3f2ff; }
+    #tile-detail input.range sliderbar:hover { background-color: #ffffff; }
+    #tile-detail input.range sliderbar:active { background-color: #7dc7ff; }
+    #tile-detail input.range sliderarrowdec, #tile-detail input.range sliderarrowinc { display: none; }
+    #stream-stats { margin-top: 16dp; padding-top: 10dp; }
+    #stream-stats h2 { margin: 0 0 2dp; font-size: 13dp; color: #b7c1ce; }
+    #stream-table { display: table; width: 100%; }
+    #stream-table tr { display: table-row; }
+    #stream-table td { display: table-cell; padding: 2dp 0; font-size: 12dp; vertical-align: middle; }
+    #stream-table td.stat-name { width: 110dp; color: #b7c1ce; }
+    #stream-table td.stat-value { width: 82dp; text-align: right; color: #7dc7ff; }
+    #stream-table td.stat-head { color: #e3f2ff; }
+    #attribution {
+      position: absolute; left: 8dp; bottom: 8dp;
+      padding: 2dp 6dp;
+      background-color: rgba(0, 0, 0, 160);
+      color: #ffffff;
+      font-family: Lato; font-size: 13dp;
+    }
+  </style>
+</head>
+<body>
+  <div id="tile-detail">
+    <h1>Tile detail</h1>
+    <p>Smaller values prioritize finer source tiles within the streaming budget.</p>
+    <div class="detail-row">
+      <label for="imagery-sse">Imagery <span id="imagery-sse-value">8.0 px</span></label>
+      <input id="imagery-sse" type="range" min="0.5" max="16.0" step="0.5" value="8.0"/>
+    </div>
+    <div class="detail-row">
+      <label for="terrain-sse">Terrain <span id="terrain-sse-value">4.0 px</span></label>
+      <input id="terrain-sse" type="range" min="0.5" max="16.0" step="0.5" value="4.0"/>
+    </div>
+    <div id="stream-stats">
+      <h2>Streaming</h2>
+      <table id="stream-table">
+        <tr>
+          <td class="stat-name"></td>
+          <td class="stat-value stat-head">Imagery</td>
+          <td class="stat-value stat-head">Terrain</td>
+        </tr>
+        <tr><td class="stat-name">Requests/s</td><td class="stat-value" id="rate-img">-</td><td class="stat-value" id="rate-terr">-</td></tr>
+        <tr><td class="stat-name">Requests</td><td class="stat-value" id="requests-img">-</td><td class="stat-value" id="requests-terr">-</td></tr>
+        <tr><td class="stat-name">Loaded</td><td class="stat-value" id="loaded-img">-</td><td class="stat-value" id="loaded-terr">-</td></tr>
+        <tr><td class="stat-name">In memory</td><td class="stat-value" id="memory-img">-</td><td class="stat-value" id="memory-terr">-</td></tr>
+        <tr><td class="stat-name">Dropped</td><td class="stat-value" id="dropped-img">-</td><td class="stat-value" id="dropped-terr">-</td></tr>
+        <tr><td class="stat-name">Failures</td><td class="stat-value" id="failures-img">-</td><td class="stat-value" id="failures-terr">-</td></tr>
+        <tr><td class="stat-name">Cache hit/write</td><td class="stat-value" id="cache-img">-</td><td class="stat-value" id="cache-terr">-</td></tr>
+        <tr><td class="stat-name">Not found</td><td class="stat-value" id="notfound-img">-</td><td class="stat-value" id="notfound-terr">-</td></tr>
+        <tr><td class="stat-name">Network req/MiB</td><td class="stat-value" id="network-img">-</td><td class="stat-value" id="network-terr">-</td></tr>
+        <tr><td class="stat-name">Cache size</td><td class="stat-value" id="cachesize-img">-</td><td class="stat-value" id="cachesize-terr">-</td></tr>
+      </table>
+    </div>
+  </div>
+  <div id="attribution"><span id="attribution-text"></span></div>
+</body>
+</rml>

@@ -3,7 +3,6 @@
 #include "streamer_core.hpp"
 #include "terrarium.hpp"
 #include "tile_asset_store.hpp"
-#include "tile_decode_pool.hpp"
 #include "tile_fetch_pool.hpp"
 #include "tile_streaming_types.hpp"
 
@@ -28,12 +27,18 @@ struct ElevationStreamerStats
   std::uint64_t cacheWrites = 0;
   std::uint64_t cacheHits = 0;
   std::uint64_t notFound = 0;
+  std::size_t cacheBytes = 0; // on-disk cache size estimate
 };
 
-class ElevationStreamer : public StreamerCore<HeightfieldTile>
+class ElevationStreamer: public StreamerCore<HeightfieldTile>
 {
 public:
-  static constexpr std::size_t MAX_RESIDENT_HEIGHTFIELD_BYTES = 64 * 1024 * 1024; // 256 heightfields; z15-capped
+  // The measured 0.5 px terrain working set reaches 2002 source tiles. The 1 GiB budget keeps
+  // those heightfields resident, while the admission limit below also prevents pathological
+  // policies from filling every protected slot and cycling requests forever.
+  static constexpr std::size_t MAX_RESIDENT_HEIGHTFIELD_BYTES = 1024 * 1024 * 1024;
+  static constexpr std::size_t MAX_SOURCE_TILES =
+    MAX_RESIDENT_HEIGHTFIELD_BYTES / HEIGHTFIELD_BYTES - 2 * StreamerCore<HeightfieldTile>::MAX_RESULTS_PER_FRAME;
 
   void init(std::size_t workerCount, TileFetchConfig fetchConfig);
   void start();
