@@ -60,7 +60,7 @@ SDL_AppResult App::init()
     {
       char* end = nullptr;
       const unsigned long parsed = std::strtoul(maxZoomEnv, &end, 10);
-      if (end != maxZoomEnv && *end == '\0' && parsed >= 1 && parsed <= 19)
+      if (end != maxZoomEnv && *end == '\0' && parsed >= 1 && parsed <= MAPBOX_DEFAULT_MAX_ZOOM)
       {
         fetchConfig.maxNetworkZoom = static_cast<std::uint32_t>(parsed);
       }

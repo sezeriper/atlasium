@@ -2,6 +2,7 @@
 
 #include "culling.hpp"
 #include "lru_cache.hpp"
+#include "mapbox_tiles.hpp"
 #include "terrarium.hpp"
 #include "tile_generator.hpp"
 #include "tile_streaming_types.hpp"
@@ -19,8 +20,8 @@ namespace atl
 namespace
 {
 
-constexpr double MAX_SCREEN_SPACE_ERROR_PX = 32.0; // calibrated: 16.0 (Cesium default) made the flyby ≈40 s; 32.0 ≈23 s, floors keep ≥2x margin
-constexpr double MIN_DISTANCE_METERS = 1e-4;        // div-by-zero guard; mirrors CesiumMath.EPSILON7 clamping
+constexpr double MAX_SCREEN_SPACE_ERROR_PX = 8.0;
+constexpr double MIN_DISTANCE_METERS = 1e-4; // div-by-zero guard; mirrors CesiumMath.EPSILON7 clamping
 
 // Projected error, in pixels, of a tile with intrinsic geometricError when viewed from distance under camera.
 // Mirrors Cesium's Cesium3DTile.getScreenSpaceError perspective formula; zero-error tiles never refine further.
@@ -31,14 +32,14 @@ static double computeScreenSpaceError(double geometricErrorMeters, double distan
     return 0.0; // leaves have no further detail; mirror Cesium's geometryError==0 shortcut
   }
   const double sseDenominator = 2.0 * glm::tan(0.5 * glm::radians(static_cast<double>(camera.fov)));
-  return (geometricErrorMeters * camera.viewportHeight)
-    / (glm::max(distanceMeters, MIN_DISTANCE_METERS) * sseDenominator);
+  return (geometricErrorMeters * camera.viewportHeight) /
+         (glm::max(distanceMeters, MIN_DISTANCE_METERS) * sseDenominator);
 }
 
 struct LooseCullingVolume
 {
-  BoundingSphere sphere;        // unpadded loose sphere; SSE refinement math must use this one
-  BoundingSphere paddedSphere;  // sphere + TERRAIN_MAX_HEIGHT_METERS: displaced peaks stay visible
+  BoundingSphere sphere;       // unpadded loose sphere; SSE refinement math must use this one
+  BoundingSphere paddedSphere; // sphere + TERRAIN_MAX_HEIGHT_METERS: displaced peaks stay visible
   glm::dvec3 horizonCullingPoint;
 };
 
@@ -52,10 +53,7 @@ struct LatBandKey
   std::uint32_t level;
   std::uint32_t y;
 };
-inline bool operator==(const LatBandKey& a, const LatBandKey& b)
-{
-  return a.level == b.level && a.y == b.y;
-}
+inline bool operator==(const LatBandKey& a, const LatBandKey& b) { return a.level == b.level && a.y == b.y; }
 struct LatBandKeyHasher
 {
   std::size_t operator()(const LatBandKey& k) const
@@ -101,9 +99,7 @@ LooseCullingVolume buildLooseCullingVolume(NodeCoords coords, TimePoint now)
   const glm::dvec3 center{band.xyRadius * glm::cos(lonCenter), band.xyRadius * glm::sin(lonCenter), band.z};
   const BoundingSphere sphere{center, band.radius};
   return LooseCullingVolume{
-    sphere,
-    {sphere.position, sphere.radius + TERRAIN_MAX_HEIGHT_METERS},
-    generateHorizonCullingPointLoose(sphere)};
+    sphere, {sphere.position, sphere.radius + TERRAIN_MAX_HEIGHT_METERS}, generateHorizonCullingPointLoose(sphere)};
 }
 
 // Shared culling volume for a quadtree node. A coord-keyed cache returns the completed volume
@@ -126,7 +122,10 @@ LooseCullingVolume looseCullingVolume(NodeCoords coords, TimePoint now)
 std::vector<NodeCoords> TileLodSelector::selectVisibleLeaves(const Camera& camera) const
 {
   assert(camera.viewportHeight > 0.0f);
-  constexpr std::uint32_t MAX_DEPTH = 19;
+  // Geometry refinement bottom: keep it at the imagery tileset maximum so texture sources as deep
+  // as MAPBOX_DEFAULT_MAX_ZOOM are reachable (the planner requests up to the leaf level, and the
+  // fetch pool refuses anything above maxNetworkZoom).
+  constexpr std::uint32_t MAX_DEPTH = MAPBOX_DEFAULT_MAX_ZOOM;
   const glm::dvec3 cameraPosition = camera.position;
   const Frustum frustum = createFrustum(camera);
 

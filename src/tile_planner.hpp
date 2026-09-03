@@ -87,8 +87,10 @@ public:
         }
         if (lhs.coords.level != rhs.coords.level)
         {
-          return lhs.requestClass == TileRequestClass::Fallback ? lhs.coords.level < rhs.coords.level
-                                                                : lhs.coords.level > rhs.coords.level;
+          // Both classes order deepest-first: the finest available source is the one that shows
+          // detail, so a cold region's coarse fillers must not starve its deepest tiles behind
+          // the front of the fetch queue (e.g. terrarium z12-15 arriving after a whole z1-z11 chain).
+          return lhs.coords.level > rhs.coords.level;
         }
         if (lhs.distanceSq != rhs.distanceSq)
         {

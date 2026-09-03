@@ -2,6 +2,7 @@
 
 #include "time.hpp"
 
+#include <algorithm>
 #include <utility>
 
 namespace atl
@@ -12,14 +13,11 @@ void ElevationStreamer::init(std::size_t workerCount, TileFetchConfig fetchConfi
   initPools(workerCount, std::move(fetchConfig), "terrarium_cache");
 }
 
-void ElevationStreamer::start()
-{
-  startPools();
-}
+void ElevationStreamer::start() { startPools(); }
 
 void ElevationStreamer::stop()
 {
-  stopPools([](const HeightfieldTile&) {});
+  stopPools([](const HeightfieldTile&) { });
 }
 
 void ElevationStreamer::drainResults(std::uint64_t frame, TimePoint now)
@@ -83,18 +81,26 @@ ElevationStreamer::ProcessOutcome ElevationStreamer::processResult(
     return ProcessOutcome::Consumed;
   }
 
+  const HeightfieldTile field = buildHeightfield(result.rgba);
+  // Tilezen serves coverage gaps as an HTTP 200 all-zero PNG (RGB 0,0,0 → decode −32768 → clamped
+  // 0), not as a 404. Such a tile carries no real terrain: treat it exactly like a NotFound fetch
+  // so the mesh resolves the deepest real ancestor instead of baking a sea-level leaf that sinks
+  // below real-height neighbors. Stays retryable after the NotFound cooldown.
+  if (*std::max_element(field.heights.begin(), field.heights.end()) <= 0.0f)
+  {
+    noteFetchFailure(result.coords, result.generation, TileFetchError::NotFound, now);
+    return ProcessOutcome::Consumed;
+  }
+
   const std::uint64_t protectedSinceFrame = frame > 0 ? frame - 1 : 0;
   if (!assets_.evictToFit(
-        MAX_RESIDENT_HEIGHTFIELD_BYTES,
-        HEIGHTFIELD_BYTES,
-        protectedSinceFrame,
-        [](const HeightfieldTile&) {}))
+        MAX_RESIDENT_HEIGHTFIELD_BYTES, HEIGHTFIELD_BYTES, protectedSinceFrame, [](const HeightfieldTile&) { }))
   {
     deferredResult_ = std::move(result);
     return ProcessOutcome::Deferred;
   }
 
-  assets_.makeResident(result.coords, result.generation, buildHeightfield(result.rgba), frame);
+  assets_.makeResident(result.coords, result.generation, std::move(field), frame);
   ++loaded_;
   return ProcessOutcome::Consumed;
 }

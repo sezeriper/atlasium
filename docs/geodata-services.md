@@ -11,7 +11,7 @@ Related background research in this repo: `satellite-tile-api-research.md`, `map
 ## 1. Overview
 
 | Concern | Provider | Service / dataset | Format |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Satellite imagery | Mapbox | Raster Tiles API, tileset `mapbox.satellite` | JPEG/PNG/WebP raster tiles |
 | Elevation (terrain mesh) | AWS Open Data (Tilezen/Mapzen `joerd`) | `elevation-tiles-prod` S3 bucket, `terrarium` format | PNG with RGB-encoded meters |
 
@@ -82,7 +82,7 @@ https://api.mapbox.com/v4/mapbox.satellite.json?access_token={TOKEN}
 ### 3.3 Coverage & resolution
 
 | Zoom | Source | Resolution |
-|---|---|---|
+| --- | --- | --- |
 | 0–8 | NASA MODIS (de-clouded) | 500 m |
 | 9–12 | Landsat 5/7 (+ Maxar in places) | 15–30 m |
 | 13–16 | Maxar Vivid | majority global, 1–2 m |
@@ -93,7 +93,7 @@ Tileset facts (from the official tileset reference):
 - Global coverage to **z16 (1–2 m)**, regional to **z18 (0.6–0.3 m ≈ 30 cm)**, select cities to **z21+ (7.5 cm+)**.
 - 50 cm base imagery for the world, excluding Antarctica and Greenland; higher resolution in parts of US, Canada, Europe, Australia/NZ.
 - Updates are **not on a fixed schedule**; new imagery appears automatically (no client change needed).
-- **No overzoom beyond the tileset's maxzoom.** For missing high zooms, scale up client-side (GPU texture filtering); do not request z19+ globally — expect 404s outside covered areas. Practical cap for our renderer: **z16 everywhere, z18 in metro regions**.
+- **No overzoom beyond the tileset's maxzoom.** For missing high zooms, scale up client-side (GPU texture filtering). Atlasium caps imagery at the tileset native maximum — **z21** (`MAPBOX_DEFAULT_MAX_ZOOM`, select-city coverage) — and geometry refinement bottoms at that same cap (`MAX_DEPTH`). Deep tiles are requested only where the LOD screen-space-error threshold (16.0 px, Cesium default) refines the geometry that deep, i.e. close camera views; uncovered deep areas 404 → retryable coverage gaps (`TileFetchError::NotFound`), never a hard failure. The camera's 150 m minimum altitude keeps the practical leaf depth around z18–19, so z20+ requests stay rare.
 
 ### 3.4 Auth
 
@@ -144,6 +144,9 @@ https://s3.amazonaws.com/elevation-tiles-prod/geotiff/{z}/{x}/{y}.tif       # ra
 - S3 returns **404 for missing tiles** (e.g. beyond z15, or some ocean areas) — treat as a coverage
   gap, not as an error to retry hot. The mesh resolves the deepest **real** ancestor heightfield
   (upsampling) instead of treating the 404 as sea level; the tile stays requestable after a cooldown.
+  **Coverage gaps can also arrive as HTTP 200 with an all-zero PNG** (RGB 0,0,0 → decode −32768 m,
+  i.e. the Tilezen no-data fill) — detected at decode and treated identically to a 404: never
+  resident, resolve to the deepest real ancestor.
 
 ### 4.2 Format — `terrarium`
 
@@ -208,7 +211,7 @@ Relevant modules: `src/tile_manager.hpp`, `src/tile_generator.hpp`, `src/texture
 ### Cost guardrail example
 
 | Zoom | Tiles covering all land (~29% of 4^z) | If fetched once / month |
-|---|---|---|
+| --- | --- | --- |
 | 10 | ~300k | fine |
 | 12 | ~4.8M | exceeds free tier |
 | 14 | ~77M | far exceeds free tier |

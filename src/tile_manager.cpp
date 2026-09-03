@@ -97,8 +97,8 @@ void TileManager::update(const Camera& camera, TimePoint now)
     std::optional<NodeCoords> heightSource;
     if (heightEntry != heightSources.end())
     {
-      // Touch the planned source regardless of resolution: no-data markers are terminal known-missing
-      // records that must stay resident so they are not re-fetched on every LRU cycle.
+      // Touch the planned source: it is the deepest resident real heightfield selected by the
+      // planner, and keeping it resident prevents restreaming it on every LRU cycle.
       elevationStreamer_.touch(heightEntry->second, frame_);
       heightSource = resolveElevationSource(elevationStreamer_.assets(), heightEntry->second);
       if (heightSource.has_value() && *heightSource != heightEntry->second)
