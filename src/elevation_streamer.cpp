@@ -2,107 +2,204 @@
 
 #include "time.hpp"
 
-#include <algorithm>
+#include <charconv>
+#include <system_error>
 #include <utility>
 
 namespace atl
 {
 
+namespace
+{
+bool parseUnsigned(std::string_view text, std::uint32_t& value)
+{
+  const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+  return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size();
+}
+} // namespace
+
 void ElevationStreamer::init(std::size_t workerCount, TileFetchConfig fetchConfig)
 {
-  initPools(workerCount, std::move(fetchConfig), "terrarium_cache");
+  const std::size_t resultCount = std::max<std::size_t>(1, decodeResultBudgetBytes_ / TILE_RGBA_BYTES);
+  initPools(
+    workerCount,
+    std::move(fetchConfig),
+    "terrarium_cache",
+    {.maxQueuedRequests = resultCount * 4, .maxQueuedResults = resultCount});
+  indexCache();
 }
 
 void ElevationStreamer::start() { startPools(); }
 
 void ElevationStreamer::stop()
 {
-  stopPools([](const HeightfieldTile&) { });
+  for (const auto& [_, decode] : decoding_)
+  {
+    fetchPool_.releaseCacheFile(decode.path);
+  }
+  for (const auto& [_, path] : readyLeases_)
+  {
+    fetchPool_.releaseCacheFile(path);
+  }
+  stopPools([](const DiskTile&) { });
+  available_.clear();
+  readyLeases_.clear();
+  cooldowns_.clear();
+  decoding_.clear();
+  decodedOnce_.clear();
+  transientDecodeBytes_ = 0;
+  decodedNotFound_ = 0;
 }
 
-void ElevationStreamer::drainResults(std::uint64_t frame, TimePoint now)
+bool ElevationStreamer::canRequest(NodeCoords coords, TimePoint current) const
 {
-  drainFetchResults(frame, now);
-  drainDecodeResults(frame, now);
+  if (available_.contains(coords) || decoding_.contains(coords))
+  {
+    return false;
+  }
+  const auto cooldown = cooldowns_.find(coords);
+  return cooldown == cooldowns_.end() || current >= cooldown->second;
 }
 
-void ElevationStreamer::drainFetchResults(std::uint64_t frame, TimePoint now)
+void ElevationStreamer::submit(std::span<const TileRequest> requests, TimePoint current)
 {
-  StreamerCore<HeightfieldTile>::drainFetchStage(
-    frame,
-    now,
-    [this, now](TileFetchResult&& fetched, std::uint64_t)
+  for (const TileRequest& request : requests)
+  {
+    if (!canRequest(request.coords, current))
     {
-      // A terrarium 404 is a coverage gap ("no tile at this zoom"), not necessarily ocean. Treat it
-      // as a retryable miss rather than a permanent sea-level source: the mesh resolves the deepest
-      // real ancestor instead of baking 0 m, and the tile stays requestable after a cooldown.
-      noteFetchFailure(fetched.coords, fetched.generation, fetched.error, now);
+      continue;
+    }
+    const std::optional<std::uint64_t> generation = assets_.beginRequest(request.coords, current);
+    if (!generation.has_value())
+    {
+      continue;
+    }
+    if (!fetchPool_.trySubmit({.coords = request.coords, .generation = *generation}))
+    {
+      assets_.cancelRequest(request.coords, *generation);
+      ++queueDrops_;
+      continue;
+    }
+    ++submitted_;
+  }
+}
+
+void ElevationStreamer::drainResults(TimePoint current)
+{
+  drainFetched(
+    current,
+    [this, current](TileFetchResult&& fetched)
+    {
+      if (!fetched.ok())
+      {
+        noteFailure(fetched.coords, fetched.generation, retryClassFor(fetched.error), current);
+        return;
+      }
+
+      if (!fetched.cacheLease && !fetchPool_.leaseCacheFile(fetched.path))
+      {
+        noteFailure(fetched.coords, fetched.generation, TileRetryClass::Transient, current);
+        return;
+      }
+      if (const auto previous = readyLeases_.find(fetched.coords); previous != readyLeases_.end())
+      {
+        fetchPool_.releaseCacheFile(previous->second);
+      }
+      readyLeases_.insert_or_assign(fetched.coords, fetched.path);
+      available_.insert_or_assign(fetched.coords, std::move(fetched.path));
+      assets_.cancelRequest(fetched.coords, fetched.generation);
     });
 }
 
-void ElevationStreamer::drainDecodeResults(std::uint64_t frame, TimePoint now)
+bool ElevationStreamer::requestDecode(NodeCoords source)
 {
-  if (deferredResult_.has_value())
+  const auto sourcePath = available_.find(source);
+  if (sourcePath == available_.end() || decoding_.contains(source))
   {
-    TileLoadResult result = std::move(*deferredResult_);
-    deferredResult_.reset();
-    if (processResult(std::move(result), frame, now) == ProcessOutcome::Deferred)
-    {
-      return;
-    }
+    return false;
   }
-
-  for (std::size_t resultCount = 0; resultCount < MAX_RESULTS_PER_FRAME; ++resultCount)
+  if (++decodeGeneration_ == 0)
   {
-    auto result = decodePool_.tryPopResult();
-    if (!result.has_value())
-    {
-      break;
-    }
-    if (processResult(std::move(*result), frame, now) == ProcessOutcome::Deferred)
-    {
-      break;
-    }
+    ++decodeGeneration_;
   }
+  const std::filesystem::path path = sourcePath->second;
+  const auto readyLease = readyLeases_.find(source);
+  const bool ownsReadyLease = readyLease != readyLeases_.end();
+  if (ownsReadyLease)
+  {
+    readyLeases_.erase(readyLease);
+  }
+  else if (!fetchPool_.leaseCacheFile(path))
+  {
+    // The indexed cache entry disappeared outside normal cache ownership. Drop the stale path
+    // now; the next planner pass will request it again rather than repeatedly decoding a missing
+    // file.
+    available_.erase(sourcePath);
+    return false;
+  }
+  if (!decodePool_.trySubmit({.coords = source, .generation = decodeGeneration_, .path = sourcePath->second}))
+  {
+    fetchPool_.releaseCacheFile(path);
+    ++queueDrops_;
+    return false;
+  }
+  decoding_.emplace(source, DecodeState{.generation = decodeGeneration_, .path = path});
+  return true;
 }
 
-ElevationStreamerStats ElevationStreamer::stats() const
+TileStreamStats ElevationStreamer::stats() const
 {
-  ElevationStreamerStats stats{.residentBytes = assets_.residentBytes()};
-  fillCommonStats(stats);
+  TileStreamStats stats = commonStats();
+  // Terrain sources live on disk. `resident` / `residentBytes` deliberately remain zero so HUD
+  // consumers never mistake source availability for retained CPU heightfields.
+  stats.readyOnDisk = available_.size();
+  stats.transientDecodeBytes = transientDecodeBytes_;
+  stats.queuedRebuilds = decoding_.size();
+  stats.redecodes = redecodes_;
+  stats.obsoleteWork = obsoleteWork_;
+  // Valid all-zero Terrarium PNGs are coverage gaps, equivalent to a 404, but they originate
+  // after decode rather than in the fetch pool.
+  stats.notFound += decodedNotFound_;
   return stats;
 }
 
-ElevationStreamer::ProcessOutcome ElevationStreamer::processResult(
-  TileLoadResult&& result, std::uint64_t frame, TimePoint now)
+void ElevationStreamer::indexCache()
 {
-  if (consumeStaleOrFailedResult(result, now))
+  std::error_code ec;
+  for (std::filesystem::recursive_directory_iterator it(
+         cacheRoot_, std::filesystem::directory_options::skip_permission_denied, ec);
+       it != std::filesystem::recursive_directory_iterator();
+       it.increment(ec))
   {
-    return ProcessOutcome::Consumed;
+    if (!it->is_regular_file(ec) || it->path().extension() != ".png")
+    {
+      continue;
+    }
+    const std::filesystem::path relative = std::filesystem::relative(it->path(), cacheRoot_, ec);
+    if (ec)
+    {
+      ec.clear();
+      continue;
+    }
+    const std::filesystem::path parent = relative.parent_path();
+    const std::filesystem::path levelPath = parent.parent_path();
+    if (parent.empty() || levelPath.empty())
+    {
+      continue;
+    }
+    std::uint32_t level = 0;
+    std::uint32_t x = 0;
+    std::uint32_t y = 0;
+    const std::string yName = relative.stem().string();
+    if (
+      !parseUnsigned(levelPath.filename().string(), level) || !parseUnsigned(parent.filename().string(), x) ||
+      !parseUnsigned(yName, y))
+    {
+      continue;
+    }
+    const NodeCoords coords{level, x, y};
+    available_.insert_or_assign(coords, it->path());
   }
-
-  const HeightfieldTile field = buildHeightfield(result.rgba);
-  // Tilezen serves coverage gaps as an HTTP 200 all-zero PNG (RGB 0,0,0 → decode −32768 → clamped
-  // 0), not as a 404. Such a tile carries no real terrain: treat it exactly like a NotFound fetch
-  // so the mesh resolves the deepest real ancestor instead of baking a sea-level leaf that sinks
-  // below real-height neighbors. Stays retryable after the NotFound cooldown.
-  if (*std::max_element(field.heights.begin(), field.heights.end()) <= 0.0f)
-  {
-    noteFetchFailure(result.coords, result.generation, TileFetchError::NotFound, now);
-    return ProcessOutcome::Consumed;
-  }
-
-  const std::uint64_t protectedSinceFrame = frame > 0 ? frame - 1 : 0;
-  if (!assets_.evictToFit(
-        MAX_RESIDENT_HEIGHTFIELD_BYTES, HEIGHTFIELD_BYTES, protectedSinceFrame, [](const HeightfieldTile&) { }))
-  {
-    deferredResult_ = std::move(result);
-    return ProcessOutcome::Deferred;
-  }
-
-  assets_.makeResident(result.coords, result.generation, std::move(field), frame);
-  ++loaded_;
-  return ProcessOutcome::Consumed;
 }
 
 } // namespace atl

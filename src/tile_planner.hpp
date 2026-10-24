@@ -23,8 +23,22 @@ public:
     std::span<const NodeCoords> targets, const AssetView& assets, const glm::dvec3& cameraPosition, TimePoint now) const
   {
     TilePlan output;
-    output.resolvedTargets.reserve(targets.size());
-    std::unordered_map<NodeCoords, TileRequest, NodeCoordsHasher> requests;
+    plan(targets, assets, cameraPosition, now, output);
+    return output;
+  }
+
+  template <typename AssetView>
+  void plan(
+    std::span<const NodeCoords> targets,
+    const AssetView& assets,
+    const glm::dvec3& cameraPosition,
+    TimePoint now,
+    TilePlan& output) const
+  {
+    output.resolvedSources.clear();
+    output.requests.clear();
+    output.resolvedSources.reserve(targets.size());
+    std::unordered_map<TileKey, TileRequest, TileKeyHasher> requests;
 
     for (const NodeCoords target : targets)
     {
@@ -35,7 +49,7 @@ public:
         if (assets.isResident(candidate))
         {
           source = candidate;
-          output.resolvedTargets.push_back({.target = target, .source = candidate});
+          output.resolvedSources.push_back({.target = target, .source = candidate});
           break;
         }
       }
@@ -51,12 +65,10 @@ public:
           continue;
         }
 
-        const glm::dvec3 tileCenter = tileToECEF(candidate.level, candidate.x + 0.5, candidate.y + 0.5);
-        const TileRequest request{candidate, requestClass, glm::distance2(cameraPosition, tileCenter)};
-        const auto [it, inserted] = requests.try_emplace(candidate, request);
+        const TileRequest request{candidate, requestClass, 0.0};
+        const auto [it, inserted] = requests.try_emplace(tileKey(candidate), request);
         if (!inserted)
         {
-          it->second.distanceSq = std::min(it->second.distanceSq, request.distanceSq);
           if (request.requestClass == TileRequestClass::Fallback)
           {
             it->second.requestClass = TileRequestClass::Fallback;
@@ -65,9 +77,16 @@ public:
       }
     }
 
+    std::sort(
+      output.resolvedSources.begin(), output.resolvedSources.end(),
+      [](const ResolvedTileSource& lhs, const ResolvedTileSource& rhs)
+      { return tileKey(lhs.target) < tileKey(rhs.target); });
+
     output.requests.reserve(requests.size());
-    for (const auto& [_, request] : requests)
+    for (auto& [_, request] : requests)
     {
+      const glm::dvec3 tileCenter = tileToECEF(request.coords.level, request.coords.x + 0.5, request.coords.y + 0.5);
+      request.distanceSq = glm::distance2(cameraPosition, tileCenter);
       output.requests.push_back(request);
     }
     std::sort(
@@ -97,7 +116,6 @@ public:
         return lhs.coords.y < rhs.coords.y;
       });
 
-    return output;
   }
 };
 

@@ -22,7 +22,8 @@ struct BufferHandle
 struct TextureHandle
 {
   SDL_GPUTexture* texture;
-  Uint32 size;
+  Uint32 size;       // complete GPU allocation including the mip chain
+  Uint32 uploadSize; // level-zero staging upload
   Uint32 width;
   Uint32 height;
   Uint32 numLevels;
@@ -33,23 +34,58 @@ class Allocator
 public:
   void init(SDL_GPUDevice* device) { this->device = device; };
 
+  void setStagingBudget(std::size_t bytes)
+  {
+    stagingBudget_ = std::max<std::size_t>(bytes, MIN_TRANSFER_BUFFER_ALLOCATION_SIZE);
+    transferChunkSize_ = static_cast<Uint32>(std::min(stagingBudget_, static_cast<std::size_t>(TRANSFER_BUFFER_ALLOCATION_SIZE)));
+    // Budget changes happen between frames. Drop old oversized pages so a low-memory event
+    // immediately changes physical staging residency as well as admission accounting.
+    if (activeChunkIndex == -1 && pendingBufferCopies.empty() && pendingTextureCopies.empty())
+    {
+      for (const TransferChunk& chunk : transferChunks)
+      {
+        if (chunk.mapped)
+        {
+          SDL_UnmapGPUTransferBuffer(device, chunk.transferBuffer);
+        }
+        SDL_ReleaseGPUTransferBuffer(device, chunk.transferBuffer);
+      }
+      transferChunks.clear();
+    }
+  }
+
+  std::size_t stagingBytes() const
+  {
+    std::size_t bytes = 0;
+    for (const TransferChunk& chunk : transferChunks)
+    {
+      bytes += chunk.capacity;
+    }
+    return bytes;
+  }
+  std::size_t stagingBudget() const { return stagingBudget_; }
+  std::size_t stagingHighWaterBytes() const { return stagingHighWaterBytes_; }
+
   void cleanup()
   {
     for (const auto& chunk : transferChunks)
     {
-      SDL_UnmapGPUTransferBuffer(device, chunk.transferBuffer);
+      if (chunk.mapped)
+      {
+        SDL_UnmapGPUTransferBuffer(device, chunk.transferBuffer);
+      }
       SDL_ReleaseGPUTransferBuffer(device, chunk.transferBuffer);
     }
   }
 
-  std::span<std::byte> allocateBuffer(BufferHandle destinationBuffer)
+  std::span<std::byte> allocateBuffer(BufferHandle destinationBuffer, bool cycle = false)
   {
     Uint32 allocOffset = 0;
     auto span = allocateRaw(destinationBuffer.size, allocOffset);
     if (span.empty())
       return {};
 
-    pendingBufferCopies.emplace_back(destinationBuffer, activeChunkIndex, allocOffset);
+    pendingBufferCopies.emplace_back(destinationBuffer, activeChunkIndex, allocOffset, cycle);
 
     return span;
   }
@@ -57,7 +93,7 @@ public:
   std::span<std::byte> allocateTexture(TextureHandle destinationTexture)
   {
     Uint32 allocOffset = 0;
-    auto span = allocateRaw(destinationTexture.size, allocOffset);
+    auto span = allocateRaw(destinationTexture.uploadSize, allocOffset);
     if (span.empty())
       return {};
 
@@ -70,6 +106,17 @@ public:
   {
     if (pendingBufferCopies.empty() && pendingTextureCopies.empty())
       return;
+
+    // SDL requires transfer buffers to be unmapped before they are referenced by upload commands.
+    for (auto& chunk : transferChunks)
+    {
+      if (chunk.mapped)
+      {
+        SDL_UnmapGPUTransferBuffer(device, chunk.transferBuffer);
+        chunk.mapped = false;
+        chunk.mappedMemory = nullptr;
+      }
+    }
 
     SDL_GPUCommandBuffer* commandBuffer = SDL_AcquireGPUCommandBuffer(device);
     if (commandBuffer == NULL)
@@ -91,7 +138,7 @@ public:
         .size = copy.destinationBuffer.size,
       };
 
-      SDL_UploadToGPUBuffer(copyPass, &source, &destination, false);
+      SDL_UploadToGPUBuffer(copyPass, &source, &destination, copy.cycle);
     }
 
     for (const auto& copy : pendingTextureCopies)
@@ -180,10 +227,19 @@ public:
     if (gpuTexture == NULL)
     {
       SDL_Log("CreateGPUTexture failed: %s", SDL_GetError());
-      return {NULL, 0, 0, 0};
+      return {NULL, 0, 0, 0, 0};
     }
 
-    return {gpuTexture, width * height * 4, width, height, numLevels};
+    Uint32 residentSize = 0;
+    for (Uint32 level = 0; level < numLevels; ++level)
+    {
+      residentSize += SDL_CalculateGPUTextureFormatSize(
+        SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB,
+        std::max(1u, width >> level),
+        std::max(1u, height >> level),
+        1);
+    }
+    return {gpuTexture, residentSize, width * height * 4, width, height, numLevels};
   }
 
   /**
@@ -221,6 +277,10 @@ private:
   }
 
   static constexpr Uint32 TRANSFER_BUFFER_ALLOCATION_SIZE = 64 * 1024 * 1024;
+  static constexpr Uint32 MIN_TRANSFER_BUFFER_ALLOCATION_SIZE = 16 * 1024 * 1024;
+  std::size_t stagingBudget_ = TRANSFER_BUFFER_ALLOCATION_SIZE;
+  Uint32 transferChunkSize_ = TRANSFER_BUFFER_ALLOCATION_SIZE;
+  std::size_t stagingHighWaterBytes_ = 0;
   Uint32 availableMemorySize = 0;
   Uint32 currentOffset = 0;
 
@@ -229,6 +289,7 @@ private:
     SDL_GPUTransferBuffer* transferBuffer;
     std::byte* mappedMemory;
     Uint32 capacity;
+    bool mapped;
   };
   std::vector<TransferChunk> transferChunks;
   std::int32_t activeChunkIndex = -1;
@@ -238,6 +299,7 @@ private:
     BufferHandle destinationBuffer;
     std::size_t transferChunkIndex;
     Uint32 offsetInTransferBuffer;
+    bool cycle;
   };
   std::vector<PendingBufferCopy> pendingBufferCopies;
 
@@ -256,9 +318,14 @@ private:
     // not enough transfer buffers so add one
     if (activeChunkIndex == transferChunks.size())
     {
+      if (stagingBytes() + transferChunkSize_ > stagingBudget_)
+      {
+        SDL_Log("GPU staging budget exhausted (%zu / %zu bytes)", stagingBytes(), stagingBudget_);
+        return SDL_APP_FAILURE;
+      }
       SDL_GPUTransferBufferCreateInfo transferBufCreateInfo{
         .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
-        .size = TRANSFER_BUFFER_ALLOCATION_SIZE,
+        .size = transferChunkSize_,
       };
 
       auto transferBuffer = SDL_CreateGPUTransferBuffer(device, &transferBufCreateInfo);
@@ -267,7 +334,8 @@ private:
         SDL_Log("CreateGPUTransferBuffer failed: %s", SDL_GetError());
         return SDL_APP_FAILURE;
       }
-      transferChunks.emplace_back(transferBuffer, nullptr, TRANSFER_BUFFER_ALLOCATION_SIZE);
+      transferChunks.emplace_back(transferBuffer, nullptr, transferChunkSize_, false);
+      stagingHighWaterBytes_ = std::max(stagingHighWaterBytes_, stagingBytes());
     }
 
     auto& chunk = transferChunks[activeChunkIndex];
@@ -277,9 +345,10 @@ private:
       SDL_Log("MapGPUTransferBuffer failed: %s", SDL_GetError());
       return SDL_APP_FAILURE;
     }
+    chunk.mapped = true;
 
     currentOffset = 0;
-    availableMemorySize = TRANSFER_BUFFER_ALLOCATION_SIZE;
+    availableMemorySize = chunk.capacity;
 
     return SDL_APP_CONTINUE;
   }

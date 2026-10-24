@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <list>
 #include <optional>
 #include <unordered_map>
 #include <utility>
@@ -27,6 +28,8 @@ public:
   void cancelRequest(NodeCoords coords, std::uint64_t generation);
   bool acceptsResult(NodeCoords coords, std::uint64_t generation) const;
   void markFailed(NodeCoords coords, std::uint64_t generation, TimePoint retryAt);
+  void makeReadyOnDisk(NodeCoords coords, std::uint64_t generation);
+  std::optional<std::uint64_t> beginReadyDecode(NodeCoords coords);
   void makeResident(NodeCoords coords, std::uint64_t generation, Payload payload, std::uint64_t frame);
   const Payload* payload(NodeCoords coords) const;
   void touch(NodeCoords coords, std::uint64_t frame);
@@ -44,58 +47,27 @@ public:
       return true;
     }
 
-    struct Candidate
-    {
-      NodeCoords coords;
-      std::uint64_t lastUsedFrame;
-      std::size_t bytes;
-    };
-    std::vector<Candidate> candidates;
-    candidates.reserve(residentCount_);
-    for (const auto& [coords, record] : records_)
-    {
-      if (record.state == TileAssetState::Resident && record.lastUsedFrame < protectedSinceFrame)
-      {
-        candidates.push_back({coords, record.lastUsedFrame, record.payload.size});
-      }
-    }
-
-    std::sort(
-      candidates.begin(),
-      candidates.end(),
-      [](const Candidate& lhs, const Candidate& rhs)
-      {
-        if (lhs.lastUsedFrame != rhs.lastUsedFrame)
-        {
-          return lhs.lastUsedFrame < rhs.lastUsedFrame;
-        }
-        if (lhs.coords.level != rhs.coords.level)
-        {
-          return lhs.coords.level < rhs.coords.level;
-        }
-        if (lhs.coords.x != rhs.coords.x)
-        {
-          return lhs.coords.x < rhs.coords.x;
-        }
-        return lhs.coords.y < rhs.coords.y;
-      });
-
-    const std::size_t bytesToFree = residentBytes_ - (maxResidentBytes - incomingBytes);
     std::size_t selectedBytes = 0;
-    std::size_t selectedCount = 0;
-    while (selectedCount < candidates.size() && selectedBytes < bytesToFree)
+    const std::size_t bytesToFree = residentBytes_ - (maxResidentBytes - incomingBytes);
+    while (selectedBytes < bytesToFree)
     {
-      selectedBytes += candidates[selectedCount++].bytes;
-    }
-    if (selectedBytes < bytesToFree)
-    {
-      return false;
-    }
+      if (lru_.empty())
+      {
+        return false;
+      }
+      // Every source used by the current frame is touched before integration, which moves it to
+      // the protected front of the list. The tail is therefore the oldest inactive source. Do
+      // not scan or sort the residency map here: a full pool is the normal streaming case.
+      const auto candidate = std::prev(lru_.end());
+      const auto found = records_.find(*candidate);
+      if (found == records_.end() || found->second.lastUsedFrame >= protectedSinceFrame)
+      {
+        return false;
+      }
 
-    for (std::size_t i = 0; i < selectedCount; ++i)
-    {
-      auto& record = records_.at(candidates[i].coords);
+      auto& record = found->second;
       onEvict(record.payload);
+      selectedBytes += record.payload.size;
       residentBytes_ -= record.payload.size;
       --residentCount_;
       record.state = TileAssetState::Missing;
@@ -103,6 +75,8 @@ public:
       record.lastUsedFrame = 0;
       record.retryAt = 0;
       record.metadataOrder = advanceCursor(metadataCursor_);
+      lru_.erase(candidate);
+      record.inLru = false;
     }
     return true;
   }
@@ -118,6 +92,7 @@ public:
       }
     }
     records_.clear();
+    lru_.clear();
     residentCount_ = 0;
     inFlightCount_ = 0;
     residentBytes_ = 0;
@@ -139,6 +114,8 @@ private:
     Payload payload{}; // must expose a Uint32 `size` member for byte accounting
     std::uint64_t lastUsedFrame = 0;
     std::uint64_t metadataOrder = 0;
+    typename std::list<NodeCoords>::iterator lruIt{};
+    bool inLru = false;
   };
 
   static bool requestable(const Record& record, TimePoint now);
@@ -147,6 +124,7 @@ private:
   Record* findInFlight(NodeCoords coords, std::uint64_t generation);
 
   std::unordered_map<NodeCoords, Record, NodeCoordsHasher> records_;
+  std::list<NodeCoords> lru_;
   std::uint64_t generationCursor_ = 0;
   std::uint64_t metadataCursor_ = 0;
   std::size_t residentCount_ = 0;

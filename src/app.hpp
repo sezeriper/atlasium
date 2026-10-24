@@ -10,6 +10,8 @@
 #include <entt/entt.hpp>
 #include <glm/glm.hpp>
 
+#include <atomic>
+
 namespace atl
 {
 class App
@@ -22,6 +24,7 @@ public:
   SDL_AppResult draw();
 
 private:
+  static bool SDLCALL lowMemoryWatch(void* userdata, SDL_Event* event);
   // SDL reports mouse coordinates in window (logical) coordinates; the camera works in
   // pixel coordinates (viewportHeight comes from SDL_GetWindowSizeInPixels). Scale spans
   // input before handing it to the camera so cursor pivots line up on high-DPI displays.
@@ -35,6 +38,8 @@ private:
   EarthCamera camera;
   entt::registry registry;
   TimePoint lastFrame_ = 0;
+  std::atomic<bool> lowMemory_{false};
+  bool lowMemoryWatchInstalled_ = false;
 
   TileManager tileManager;
 };

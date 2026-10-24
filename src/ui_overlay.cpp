@@ -26,7 +26,7 @@ namespace
 constexpr double MIN_DETAIL_SSE = 0.5;
 constexpr double DEFAULT_MAX_DETAIL_SSE = 16.0;
 constexpr double MEBIBYTE = 1024.0 * 1024.0;
-constexpr std::size_t STAT_ROW_COUNT = 10;
+constexpr std::size_t STAT_ROW_COUNT = 12;
 
 enum StatRow
 {
@@ -40,6 +40,8 @@ enum StatRow
   StatNotFound,
   StatNetwork,
   StatCacheSize,
+  StatPipeline,
+  StatStaging,
 };
 
 constexpr const char* STAT_VALUE_IDS[2][STAT_ROW_COUNT] = {
@@ -52,7 +54,9 @@ constexpr const char* STAT_VALUE_IDS[2][STAT_ROW_COUNT] = {
    "cache-img",
    "notfound-img",
    "network-img",
-   "cachesize-img"},
+   "cachesize-img",
+   "pipeline-img",
+   "staging-img"},
   {"rate-terr",
    "requests-terr",
    "loaded-terr",
@@ -62,7 +66,9 @@ constexpr const char* STAT_VALUE_IDS[2][STAT_ROW_COUNT] = {
    "cache-terr",
    "notfound-terr",
    "network-terr",
-   "cachesize-terr"},
+   "cachesize-terr",
+   "pipeline-terr",
+   "staging-terr"},
 };
 
 std::string formatSse(double value)
@@ -353,9 +359,37 @@ void Overlay::updateSource(const OverlaySourceStats& stats, std::uint32_t column
   updateRow(StatRequests, text);
   SDL_snprintf(text, sizeof(text), "%llu", static_cast<unsigned long long>(stats.loaded));
   updateRow(StatLoaded, text);
-  SDL_snprintf(text, sizeof(text), "%zu / %.1fM", stats.resident, static_cast<double>(stats.residentBytes) / MEBIBYTE);
+  if (column == 0)
+  {
+    SDL_snprintf(
+      text,
+      sizeof(text),
+      "GPU %.1f/%.1f R%.1f S%.1f/%.1fM",
+      static_cast<double>(stats.residentBytes) / MEBIBYTE,
+      static_cast<double>(stats.budgetBytes) / MEBIBYTE,
+      static_cast<double>(stats.reservedBytes) / MEBIBYTE,
+      static_cast<double>(stats.stagingHighWaterBytes) / MEBIBYTE,
+      static_cast<double>(stats.stagingBudgetBytes) / MEBIBYTE);
+  }
+  else
+  {
+    SDL_snprintf(
+      text,
+      sizeof(text),
+      "Disk %zu CPU %.1fM Geo %.1f/%.1fM",
+      stats.readyOnDisk,
+      static_cast<double>(stats.transientDecodeBytes) / MEBIBYTE,
+      static_cast<double>(stats.geometryBytes) / MEBIBYTE,
+      static_cast<double>(stats.geometryBudgetBytes) / MEBIBYTE);
+  }
   updateRow(StatMemory, text);
-  SDL_snprintf(text, sizeof(text), "%llu", static_cast<unsigned long long>(stats.dropped));
+  SDL_snprintf(
+    text,
+    sizeof(text),
+    "%llu / %llu / %llu",
+    static_cast<unsigned long long>(stats.dropped),
+    static_cast<unsigned long long>(stats.evictions),
+    static_cast<unsigned long long>(stats.capacityWaits));
   updateRow(StatDropped, text);
   SDL_snprintf(text, sizeof(text), "%llu", static_cast<unsigned long long>(stats.failures));
   updateRow(StatFailures, text);
@@ -377,6 +411,34 @@ void Overlay::updateSource(const OverlaySourceStats& stats, std::uint32_t column
   updateRow(StatNetwork, text);
   SDL_snprintf(text, sizeof(text), "%.1fM", static_cast<double>(stats.cacheBytes) / MEBIBYTE);
   updateRow(StatCacheSize, text);
+  if (column == 0)
+  {
+    SDL_snprintf(text, sizeof(text), "Ready %zu", stats.readyOnDisk);
+  }
+  else
+  {
+    SDL_snprintf(
+      text,
+      sizeof(text),
+      "Q%zu R%llu",
+      stats.queuedRebuilds,
+      static_cast<unsigned long long>(stats.redecodes));
+  }
+  updateRow(StatPipeline, text);
+  if (column == 0)
+  {
+    SDL_snprintf(
+      text,
+      sizeof(text),
+      "%.1f/%.1fM",
+      static_cast<double>(stats.stagingHighWaterBytes) / MEBIBYTE,
+      static_cast<double>(stats.stagingBudgetBytes) / MEBIBYTE);
+  }
+  else
+  {
+    SDL_snprintf(text, sizeof(text), "%.1fM", static_cast<double>(stats.transientDecodeBytes) / MEBIBYTE);
+  }
+  updateRow(StatStaging, text);
 }
 
 void Overlay::render(SDL_GPUCommandBuffer* commandBuffer, SDL_GPUTexture* swapchainTexture)

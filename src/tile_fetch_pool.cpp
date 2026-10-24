@@ -16,10 +16,10 @@ namespace atl
 namespace
 {
 constexpr std::uint64_t AUTH_LOG_THROTTLE_SECONDS = 10;
-}
+constexpr std::size_t MAX_ACTIVE_CURL_TRANSFERS = 16;
+} // namespace
 
-std::filesystem::path tileFilePath(
-  const std::filesystem::path& root, NodeCoords coords, std::string_view extension)
+std::filesystem::path tileFilePath(const std::filesystem::path& root, NodeCoords coords, std::string_view extension)
 {
   return root / std::to_string(coords.level) / std::to_string(coords.x) /
          (std::to_string(coords.y) + std::string(extension));
@@ -60,27 +60,7 @@ void TileFetchPool::init(TileFetchConfig config, TileFetchPoolLimits limits)
   curl_multi_setopt(multi_, CURLMOPT_MAX_TOTAL_CONNECTIONS, 16L);
   curl_multi_setopt(multi_, CURLMOPT_MAX_HOST_CONNECTIONS, 16L);
 
-  // Cache hygiene: delete leftover temp files, then sum and prune to the byte cap.
-  std::size_t total = 0;
-  std::error_code ec;
-  for (std::filesystem::recursive_directory_iterator it(
-         config_.cacheRoot, std::filesystem::directory_options::skip_permission_denied, ec);
-       it != std::filesystem::recursive_directory_iterator();
-       it.increment(ec))
-  {
-    if (!it->is_regular_file(ec))
-    {
-      continue;
-    }
-    if (it->path().extension() == ".tmp")
-    {
-      std::filesystem::remove(it->path(), ec);
-      continue;
-    }
-    total += static_cast<std::size_t>(it->file_size(ec));
-  }
-  currentCacheBytes_.store(total, std::memory_order_release);
-  pruneCacheIfNeeded();
+  indexCache();
 }
 
 TileFetchPool::TileFetchPool() = default;
@@ -159,6 +139,48 @@ bool TileFetchPool::trySubmit(TileFetchRequest request)
 
 std::optional<TileFetchResult> TileFetchPool::tryPopResult() { return results_.tryPop(); }
 
+bool TileFetchPool::leaseCacheFile(const std::filesystem::path& path)
+{
+  std::scoped_lock lock(cacheMutex_);
+  const auto found = cacheIndex_.find(path);
+  if (found == cacheIndex_.end())
+  {
+    return false;
+  }
+  CacheEntry& entry = found->second;
+  ++entry.leases;
+  return true;
+}
+
+void TileFetchPool::releaseCacheFile(const std::filesystem::path& path)
+{
+  std::scoped_lock lock(cacheMutex_);
+  const auto found = cacheIndex_.find(path);
+  if (found == cacheIndex_.end() || found->second.leases == 0)
+  {
+    return;
+  }
+  --found->second.leases;
+}
+
+void TileFetchPool::discardCacheFile(const std::filesystem::path& path)
+{
+  std::scoped_lock lock(cacheMutex_);
+  const auto found = cacheIndex_.find(path);
+  if (found == cacheIndex_.end() || found->second.leases != 0)
+  {
+    return;
+  }
+  std::error_code ec;
+  if (!std::filesystem::remove(path, ec) || ec)
+  {
+    return;
+  }
+  const std::size_t bytes = found->second.bytes;
+  cacheIndex_.erase(found);
+  currentCacheBytes_.fetch_sub(bytes, std::memory_order_relaxed);
+}
+
 TileFetchPoolStats TileFetchPool::stats() const
 {
   const std::size_t queuedRequests = requests_.size();
@@ -221,7 +243,7 @@ void TileFetchPool::workerLoop(std::stop_token stopToken)
 
 void TileFetchPool::drainRequestQueue()
 {
-  for (;;)
+  while (transfers_.size() < MAX_ACTIVE_CURL_TRANSFERS)
   {
     std::optional<TileFetchRequest> request = requests_.tryPop();
     if (!request.has_value())
@@ -240,8 +262,24 @@ void TileFetchPool::drainRequestQueue()
     std::error_code ec;
     if (std::filesystem::is_regular_file(cachePath, ec))
     {
+      bool leased = leaseCacheFile(cachePath);
+      if (!leased)
+      {
+        const std::uintmax_t bytes = std::filesystem::file_size(cachePath, ec);
+        if (!ec)
+        {
+          addCacheFile(cachePath, static_cast<std::size_t>(bytes));
+          leased = leaseCacheFile(cachePath);
+        }
+      }
+      if (!leased)
+      {
+        failures_.fetch_add(1, std::memory_order_relaxed);
+        pushResult({.coords = request->coords, .generation = request->generation, .error = TileFetchError::Network});
+        continue;
+      }
       cacheHits_.fetch_add(1, std::memory_order_relaxed);
-      pushResult({.coords = request->coords, .generation = request->generation, .path = cachePath});
+      pushResult({.coords = request->coords, .generation = request->generation, .path = cachePath, .cacheLease = true});
       continue;
     }
 
@@ -375,12 +413,14 @@ void TileFetchPool::drainCompletedTransfers()
       networkRequests_.fetch_add(1, std::memory_order_relaxed);
       networkBytes_.fetch_add(transfer->bytes, std::memory_order_relaxed);
       cacheWrites_.fetch_add(1, std::memory_order_relaxed);
-      currentCacheBytes_.fetch_add(transfer->bytes, std::memory_order_relaxed);
-      pruneCacheIfNeeded();
+      addCacheFile(transfer->finalPath, transfer->bytes);
+      const bool leased = leaseCacheFile(transfer->finalPath);
+      assert(leased);
       pushResult({
         .coords = transfer->request.coords,
         .generation = transfer->request.generation,
         .path = transfer->finalPath,
+        .cacheLease = true,
       });
       continue;
     }
@@ -426,53 +466,58 @@ void TileFetchPool::pushResult(TileFetchResult result)
   static_cast<void>(results_.pushBlocking(std::move(result))); // false on close discards the result
 }
 
-void TileFetchPool::pruneCacheIfNeeded()
+void TileFetchPool::indexCache()
 {
-  std::error_code ec;
-  while (currentCacheBytes_.load(std::memory_order_acquire) > config_.maxCacheBytes)
+  struct IndexedFile
   {
-    std::filesystem::path oldest;
-    std::filesystem::file_time_type oldestTime{};
-    bool found = false;
-    for (std::filesystem::recursive_directory_iterator it(
-           config_.cacheRoot, std::filesystem::directory_options::skip_permission_denied, ec);
-         it != std::filesystem::recursive_directory_iterator();
-         it.increment(ec))
+    std::filesystem::path path;
+    std::size_t bytes;
+  };
+  std::vector<IndexedFile> files;
+  std::error_code ec;
+  for (std::filesystem::recursive_directory_iterator it(
+         config_.cacheRoot, std::filesystem::directory_options::skip_permission_denied, ec);
+       it != std::filesystem::recursive_directory_iterator();
+       it.increment(ec))
+  {
+    if (!it->is_regular_file(ec))
     {
-      if (!it->is_regular_file(ec))
-      {
-        continue;
-      }
-      if (it->path().extension() == ".tmp")
-      {
-        continue; // in-flight transfer intermediates are never evicted
-      }
-      const std::filesystem::file_time_type time = it->last_write_time(ec);
-      if (ec)
-      {
-        continue;
-      }
-      if (!found || time < oldestTime)
-      {
-        oldest = it->path();
-        oldestTime = time;
-        found = true;
-      }
+      continue;
     }
-    if (!found)
+    if (it->path().extension() == ".tmp")
     {
-      break;
+      std::filesystem::remove(it->path(), ec);
+      continue;
     }
-
-    const std::uintmax_t size = std::filesystem::file_size(oldest, ec);
-    std::filesystem::remove(oldest, ec);
+    const std::uintmax_t size = it->file_size(ec);
     if (ec)
     {
-      break; // removal failed; do not loop forever
+      ec.clear();
+      continue;
     }
-    const std::size_t removed = static_cast<std::size_t>(size);
-    currentCacheBytes_.fetch_sub(removed, std::memory_order_relaxed);
+    files.push_back({it->path(), static_cast<std::size_t>(size)});
   }
+  std::scoped_lock lock(cacheMutex_);
+  cacheIndex_.clear();
+  std::size_t bytes = 0;
+  for (const IndexedFile& file : files)
+  {
+    cacheIndex_.emplace(file.path, CacheEntry{.bytes = file.bytes});
+    bytes += file.bytes;
+  }
+  currentCacheBytes_.store(bytes, std::memory_order_release);
+}
+
+void TileFetchPool::addCacheFile(const std::filesystem::path& path, std::size_t bytes)
+{
+  std::scoped_lock lock(cacheMutex_);
+  if (const auto existing = cacheIndex_.find(path); existing != cacheIndex_.end())
+  {
+    currentCacheBytes_.fetch_sub(existing->second.bytes, std::memory_order_relaxed);
+    cacheIndex_.erase(existing);
+  }
+  cacheIndex_.emplace(path, CacheEntry{.bytes = bytes});
+  currentCacheBytes_.fetch_add(bytes, std::memory_order_relaxed);
 }
 
 void TileFetchPool::logAuthThrottled()

@@ -190,7 +190,7 @@ inline float decodeTerrarium(uint8_t r, uint8_t g, uint8_t b) {
 
 ### 4.5 Politeness & robustness
 
-- No enforced quota, but this is a shared public bucket: **cache aggressively** (disk LRU), limit concurrency (8–16 parallel fetches), retry 5xx/403 with exponential backoff, and never hot-loop on 404s.
+- No enforced quota, but this is a shared public bucket: **cache aggressively** on disk without capacity-based eviction, limit concurrency (8–16 parallel fetches), retry 5xx/403 with exponential backoff, and never hot-loop on 404s.
 - For production at scale, mirror the needed tiles to your own storage/CDN; the license permits redistribution of the underlying data (verify per-region sources in the attribution doc).
 
 ---
@@ -199,7 +199,7 @@ inline float decodeTerrarium(uint8_t r, uint8_t g, uint8_t b) {
 
 Relevant modules: `src/tile_manager.hpp`, `src/tile_generator.hpp`, `src/texture_manager.hpp`, `src/lru_cache.hpp`, `src/quadtree.hpp`.
 
-- **One tile fetcher, two URL templates.** Both sources are `{z}/{x}/{y}`; only scheme/host/path/format/auth differ. Route through the existing tile manager; key the LRU by `(source, z, x, y)`.
+- **One tile fetcher, two URL templates.** Both sources are `{z}/{x}/{y}`; only scheme/host/path/format/auth differ. Route through the existing tile manager and retain successful tile files by `(source, z, x, y)`.
 - **Request budgets**: a full-viewport globe session at z13–z15 can pull thousands of imagery tiles. Multiply an estimated worst-case tile count by $0.00025 (paid tier) to sanity-check cost; enforce a per-session tile budget so a runaway viewport can't burn the free 750k/month.
 - **Independent imagery / elevation targets**: `TileLodSelector` selects desired imagery at 8 px SSE through z21 and terrain at 4 px SSE through z15 by default. Render geometry follows the finer desired partition. Per-source admission retains full ancestor coverage and fills the remaining resident target budget with the nearest exact targets before either plan requests data; this bounds the active working set without inflating texture memory. The fetcher's `maxNetworkZoom` remains a cache-miss network limit, not an LOD or admission ceiling.
 - **Format choice**: `.jpg90` for imagery (JPEG-only regardless), `.png` for terrarium (lossless required — never re-encode terrain tiles lossily).

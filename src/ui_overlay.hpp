@@ -52,6 +52,20 @@ struct OverlaySourceStats
   std::size_t resident = 0;
   std::size_t residentBytes = 0;
   std::size_t cacheBytes = 0;
+  std::size_t budgetBytes = 0;
+  std::size_t reservedBytes = 0;
+  std::size_t readyOnDisk = 0;
+  std::size_t transientDecodeBytes = 0;
+  std::size_t queuedRebuilds = 0;
+  std::uint64_t redecodes = 0;
+  std::size_t geometryCount = 0;
+  std::size_t geometryBytes = 0;
+  std::size_t geometryBudgetBytes = 0;
+  std::uint64_t evictions = 0;
+  std::uint64_t capacityWaits = 0;
+  std::size_t stagingBytes = 0;
+  std::size_t stagingHighWaterBytes = 0;
+  std::size_t stagingBudgetBytes = 0;
 };
 
 struct OverlayStats
@@ -90,7 +104,7 @@ private:
     double rate = 0.0; // exponentially smoothed submitted/s
     bool initialized = false;
   };
-  static constexpr std::size_t STAT_ROW_COUNT = 10;
+  static constexpr std::size_t STAT_ROW_COUNT = 12;
 
   SDL_Window* window_ = nullptr;
   RenderInterface renderInterface_;

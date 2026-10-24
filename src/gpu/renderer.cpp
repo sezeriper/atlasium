@@ -20,13 +20,14 @@ void renderTiles(
   gpu::bindIndexBuffer(context, tileIndexBuffer);
 
   const glm::mat4 viewProjMat = camera.getViewProjMat();
-  const auto group =
-    registry.group<component::Position, component::VertexBuffer, component::Texture, component::UVTransform>();
-  for (const auto [entity, position, vertexBuffer, texture, uvTransform] : group.each())
+  const auto view = registry.view<
+    component::Visible,
+    component::Position,
+    component::VertexBuffer,
+    component::Texture,
+    component::UVTransform>();
+  for (const auto [entity, position, vertexBuffer, texture, uvTransform] : view.each())
   {
-    if (!registry.all_of<component::Visible>(entity))
-      continue;
-
     gpu::bindVertexBuffer(context, vertexBuffer.value);
     gpu::bindSampler(context, texture.value);
 
@@ -74,12 +75,9 @@ void renderDebug(
   gpu::bindIndexBuffer(context, debugSphereIndexBuffer);
 
   const glm::mat4 viewProjMat = camera.getViewProjMat();
-  const auto view = registry.view<component::Position, component::BoundingSphere>();
+  const auto view = registry.view<component::Visible, component::Position, component::BoundingSphere>();
   for (const auto [entity, position, boundingSphere] : view.each())
   {
-    if (!registry.all_of<component::Visible>(entity))
-      continue;
-
     glm::mat4 modelTransform = glm::scale(glm::mat4(1.0f), glm::vec3(boundingSphere.value.radius));
 
     const gpu::Uniforms uniforms{

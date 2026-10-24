@@ -2,6 +2,7 @@
 
 #include "terrarium.hpp"
 
+#include <cassert>
 #include <utility>
 
 namespace atl
@@ -11,7 +12,8 @@ template <typename Payload>
 bool TileAssetStore<Payload>::isResident(NodeCoords coords) const
 {
   const auto it = records_.find(coords);
-  return it != records_.end() && it->second.state == TileAssetState::Resident;
+  return it != records_.end() &&
+         (it->second.state == TileAssetState::Resident || it->second.state == TileAssetState::ReadyOnDisk);
 }
 
 template <typename Payload>
@@ -77,6 +79,36 @@ void TileAssetStore<Payload>::markFailed(NodeCoords coords, std::uint64_t genera
 }
 
 template <typename Payload>
+void TileAssetStore<Payload>::makeReadyOnDisk(NodeCoords coords, std::uint64_t generation)
+{
+  Record* record = findInFlight(coords, generation);
+  if (record == nullptr)
+  {
+    return;
+  }
+
+  record->state = TileAssetState::ReadyOnDisk;
+  record->retryAt = 0;
+  record->metadataOrder = advanceCursor(metadataCursor_);
+  --inFlightCount_;
+}
+
+template <typename Payload>
+std::optional<std::uint64_t> TileAssetStore<Payload>::beginReadyDecode(NodeCoords coords)
+{
+  const auto it = records_.find(coords);
+  if (it == records_.end() || it->second.state != TileAssetState::ReadyOnDisk)
+  {
+    return std::nullopt;
+  }
+
+  it->second.state = TileAssetState::InFlight;
+  it->second.metadataOrder = advanceCursor(metadataCursor_);
+  ++inFlightCount_;
+  return it->second.generation;
+}
+
+template <typename Payload>
 void TileAssetStore<Payload>::makeResident(
   NodeCoords coords, std::uint64_t generation, Payload payload, std::uint64_t frame)
 {
@@ -94,13 +126,18 @@ void TileAssetStore<Payload>::makeResident(
   --inFlightCount_;
   ++residentCount_;
   residentBytes_ += record->payload.size;
+  lru_.push_front(coords);
+  record->lruIt = lru_.begin();
+  record->inLru = true;
 }
 
 template <typename Payload>
 const Payload* TileAssetStore<Payload>::payload(NodeCoords coords) const
 {
   const auto it = records_.find(coords);
-  if (it == records_.end() || it->second.state != TileAssetState::Resident)
+  if (
+    it == records_.end() ||
+    (it->second.state != TileAssetState::Resident && it->second.state != TileAssetState::ReadyOnDisk))
   {
     return nullptr;
   }
@@ -111,10 +148,15 @@ template <typename Payload>
 void TileAssetStore<Payload>::touch(NodeCoords coords, std::uint64_t frame)
 {
   const auto it = records_.find(coords);
-  if (it != records_.end() && it->second.state == TileAssetState::Resident)
+  if (
+    it != records_.end() &&
+    (it->second.state == TileAssetState::Resident || it->second.state == TileAssetState::ReadyOnDisk))
   {
     it->second.lastUsedFrame = frame;
     it->second.metadataOrder = advanceCursor(metadataCursor_);
+    assert(it->second.inLru);
+    lru_.splice(lru_.begin(), lru_, it->second.lruIt);
+    it->second.lruIt = lru_.begin();
   }
 }
 
@@ -196,5 +238,6 @@ typename TileAssetStore<Payload>::Record* TileAssetStore<Payload>::findInFlight(
 
 template class TileAssetStore<gpu::TextureHandle>;
 template class TileAssetStore<HeightfieldTile>;
+template class TileAssetStore<DiskTile>;
 
 } // namespace atl

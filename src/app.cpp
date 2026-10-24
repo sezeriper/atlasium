@@ -4,30 +4,13 @@
 #include "terrarium.hpp"
 
 #include <cstdlib>
+#include <limits>
 
 using namespace atl;
 
 namespace
 {
-ui::OverlaySourceStats toOverlayStats(const TileStreamerStats& stats)
-{
-  ui::OverlaySourceStats out;
-  out.submitted = stats.submitted;
-  out.loaded = stats.loaded;
-  out.failures = stats.failures;
-  out.dropped = stats.queueDrops;
-  out.cacheHits = stats.cacheHits;
-  out.cacheWrites = stats.cacheWrites;
-  out.notFound = stats.notFound;
-  out.networkRequests = stats.networkRequests;
-  out.networkBytes = stats.networkBytes;
-  out.resident = stats.resident;
-  out.residentBytes = stats.textureBytes;
-  out.cacheBytes = stats.cacheBytes;
-  return out;
-}
-
-ui::OverlaySourceStats toOverlayStats(const ElevationStreamerStats& stats)
+ui::OverlaySourceStats toOverlayStats(const TileStreamStats& stats)
 {
   ui::OverlaySourceStats out;
   out.submitted = stats.submitted;
@@ -42,14 +25,40 @@ ui::OverlaySourceStats toOverlayStats(const ElevationStreamerStats& stats)
   out.resident = stats.resident;
   out.residentBytes = stats.residentBytes;
   out.cacheBytes = stats.cacheBytes;
+  out.budgetBytes = stats.budgetBytes;
+  out.reservedBytes = stats.reservedBytes;
+  out.readyOnDisk = stats.readyOnDisk;
+  out.transientDecodeBytes = stats.transientDecodeBytes;
+  out.queuedRebuilds = stats.queuedRebuilds;
+  out.redecodes = stats.redecodes;
+  out.evictions = stats.evictions;
+  out.capacityWaits = stats.capacityWaits;
+  out.stagingBytes = stats.stagingBytes;
+  out.stagingHighWaterBytes = stats.stagingHighWaterBytes;
+  out.stagingBudgetBytes = stats.stagingBudgetBytes;
   return out;
 }
 
-ui::OverlayStats toOverlayStats(const TileStreamerStats& imagery, const ElevationStreamerStats& terrain)
+ui::OverlayStats toOverlayStats(const TileManagerStats& stats)
 {
-  return {.imagery = toOverlayStats(imagery), .terrain = toOverlayStats(terrain)};
+  ui::OverlaySourceStats terrain = toOverlayStats(stats.terrain);
+  terrain.geometryCount = stats.geometry.count;
+  terrain.geometryBytes = stats.geometry.residentBytes;
+  terrain.geometryBudgetBytes = stats.geometry.budgetBytes;
+  terrain.evictions = stats.geometry.evictions;
+  terrain.capacityWaits = stats.geometry.capacityWaits;
+  return {.imagery = toOverlayStats(stats.imagery), .terrain = terrain};
 }
 } // namespace
+
+bool SDLCALL App::lowMemoryWatch(void* userdata, SDL_Event* event)
+{
+  if (event->type == SDL_EVENT_LOW_MEMORY)
+  {
+    static_cast<App*>(userdata)->lowMemory_.store(true, std::memory_order_release);
+  }
+  return true;
+}
 
 SDL_FPoint App::toPixelCoordinates(float x, float y) const
 {
@@ -114,6 +123,22 @@ SDL_AppResult App::init()
         SDL_Log("ATLASIUM_MAPBOX_MAX_ZOOM=%s ignored; keeping default %u", maxZoomEnv, MAPBOX_DEFAULT_MAX_ZOOM);
       }
     }
+    const char* tileMemoryEnv = SDL_getenv("ATLASIUM_TILE_MEMORY_MIB");
+    if (tileMemoryEnv != NULL)
+    {
+      char* end = nullptr;
+      const unsigned long long parsed = std::strtoull(tileMemoryEnv, &end, 10);
+      if (
+        end != tileMemoryEnv && *end == '\0' && parsed > 0 &&
+        parsed <= std::numeric_limits<std::size_t>::max() / MEBIBYTE)
+      {
+        config.memory.totalBytes = static_cast<std::size_t>(parsed) * MEBIBYTE;
+      }
+      else
+      {
+        SDL_Log("ATLASIUM_TILE_MEMORY_MIB=%s ignored; keeping automatic memory budget", tileMemoryEnv);
+      }
+    }
     const bool networkEnabled = !fetchConfig.accessToken.empty() || !fetchConfig.urlTemplate.empty();
     if (!networkEnabled)
     {
@@ -130,6 +155,10 @@ SDL_AppResult App::init()
     };
 
     tileManager.init(&registry, &allocator, std::move(config));
+    if (SDL_AddEventWatch(&App::lowMemoryWatch, this))
+    {
+      lowMemoryWatchInstalled_ = true;
+    }
 
     if (renderer.initDebugSphere(allocator) != SDL_APP_CONTINUE)
     {
@@ -154,6 +183,11 @@ SDL_AppResult App::init()
 
 void App::cleanup()
 {
+  if (lowMemoryWatchInstalled_)
+  {
+    SDL_RemoveEventWatch(&App::lowMemoryWatch, this);
+    lowMemoryWatchInstalled_ = false;
+  }
   tileManager.cleanup();
   // Must precede allocator.cleanup() and renderer.cleanup(): RmlUi's Release
   // callbacks touch the allocator, and geometry/texture teardown needs the device.
@@ -253,13 +287,17 @@ SDL_AppResult App::update()
   lastFrame_ = current;
 
   camera.update(dt);
+  if (lowMemory_.exchange(false, std::memory_order_acq_rel))
+  {
+    tileManager.handleMemoryPressure();
+  }
   if (const std::optional<ui::TileDetailSse> detailSse = overlay.takeDetailSse())
   {
     tileManager.setDetailSse(detailSse->imagery, detailSse->terrain);
   }
 
   tileManager.update(camera, now());
-  overlay.update(toOverlayStats(tileManager.stats(), tileManager.elevationStats()));
+  overlay.update(toOverlayStats(tileManager.stats()));
 
   return SDL_APP_CONTINUE;
 }

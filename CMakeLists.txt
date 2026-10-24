@@ -112,9 +112,11 @@ add_library(atlasium_tile_streaming STATIC
   src/tile_asset_store.cpp
   src/tile_decode_pool.cpp
   src/elevation_streamer.cpp
+  src/imagery_streamer.cpp
   src/tile_fetch_pool.cpp
+  src/tile_geometry_store.cpp
   src/tile_lod_selector.cpp
-  src/tile_streamer.cpp
+  src/tile_render_resolver.cpp
   src/tile_manager.cpp
 )
 add_dependencies(atlasium_tile_streaming libjpeg-turbo_ext)
@@ -165,7 +167,15 @@ if(ATLASIUM_TSAN)
 endif()
 
 if(BUILD_TESTING)
-  add_executable(atlasium_tile_loading_tests tests/tile_loading_tests.cpp)
+  add_executable(atlasium_tile_loading_tests
+    tests/camera_tests.cpp
+    tests/elevation_streamer_tests.cpp
+    tests/flyby_tests.cpp
+    tests/terrain_geometry_tests.cpp
+    tests/tile_io_tests.cpp
+    tests/tile_loading_tests_main.cpp
+    tests/tile_policy_tests.cpp
+  )
   target_compile_definitions(atlasium_tile_loading_tests PRIVATE
     ATLASIUM_TEST_TILE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/content/tiles/eskisehir"
     ATLASIUM_TEST_ELEVATION_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/content/tiles/eskisehir_terrarium"

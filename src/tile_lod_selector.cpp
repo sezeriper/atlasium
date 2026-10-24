@@ -29,15 +29,13 @@ constexpr double MIN_DISTANCE_METERS = 1e-4; // div-by-zero guard; mirrors Cesiu
 
 // Projected error, in pixels, of a tile with intrinsic geometricError when viewed from distance under camera.
 // Mirrors Cesium's Cesium3DTile.getScreenSpaceError perspective formula; zero-error tiles never refine further.
-static double computeScreenSpaceError(double geometricErrorMeters, double distanceMeters, const Camera& camera)
+static double computeScreenSpaceError(double geometricErrorMeters, double distanceMeters, double projectionScale)
 {
   if (geometricErrorMeters <= 0.0)
   {
     return 0.0; // leaves have no further detail; mirror Cesium's geometryError==0 shortcut
   }
-  const double sseDenominator = 2.0 * glm::tan(0.5 * glm::radians(static_cast<double>(camera.fov)));
-  return (geometricErrorMeters * camera.viewportHeight) /
-         (glm::max(distanceMeters, MIN_DISTANCE_METERS) * sseDenominator);
+  return geometricErrorMeters * projectionScale / glm::max(distanceMeters, MIN_DISTANCE_METERS);
 }
 
 struct LooseCullingVolume
@@ -99,7 +97,7 @@ LatBandScalars latBandScalars(std::uint32_t level, std::uint32_t y, TimePoint no
 LooseCullingVolume buildLooseCullingVolume(NodeCoords coords, TimePoint now)
 {
   const LatBandScalars band = latBandScalars(coords.level, coords.y, now);
-  const double lonCenter = ((static_cast<double>(coords.x) + 0.5) / glm::pow(2.0, coords.level)) * 2.0 * PI - PI;
+  const double lonCenter = std::ldexp(static_cast<double>(coords.x) + 0.5, -static_cast<int>(coords.level)) * 2.0 * PI - PI;
   const glm::dvec3 center{band.xyRadius * glm::cos(lonCenter), band.xyRadius * glm::sin(lonCenter), band.z};
   const BoundingSphere sphere{center, band.radius};
   return LooseCullingVolume{
@@ -181,40 +179,61 @@ void limitSourceTargets(
     const LooseCullingVolume volume = looseCullingVolume(target, cacheNow);
     rankedTargets.push_back({target, glm::distance2(cameraPosition, volume.sphere.position)});
   }
-  std::sort(
-    rankedTargets.begin(),
-    rankedTargets.end(),
-    [](const RankedTarget& lhs, const RankedTarget& rhs)
+  const auto closer = [](const RankedTarget& lhs, const RankedTarget& rhs)
+  {
+    if (lhs.distanceSq != rhs.distanceSq)
     {
-      if (lhs.distanceSq != rhs.distanceSq)
-      {
-        return lhs.distanceSq < rhs.distanceSq;
-      }
-      if (lhs.coords.level != rhs.coords.level)
-      {
-        return lhs.coords.level > rhs.coords.level;
-      }
-      if (lhs.coords.x != rhs.coords.x)
-      {
-        return lhs.coords.x < rhs.coords.x;
-      }
-      return lhs.coords.y < rhs.coords.y;
-    });
+      return lhs.distanceSq < rhs.distanceSq;
+    }
+    if (lhs.coords.level != rhs.coords.level)
+    {
+      return lhs.coords.level > rhs.coords.level;
+    }
+    if (lhs.coords.x != rhs.coords.x)
+    {
+      return lhs.coords.x < rhs.coords.x;
+    }
+    return lhs.coords.y < rhs.coords.y;
+  };
 
   std::unordered_set<NodeCoords, NodeCoordsHasher> admittedTargets = std::move(baseTargets);
-  std::unordered_map<NodeCoords, NodeCoords, NodeCoordsHasher> assignments;
-  assignments.reserve(desiredTargets.size());
+  const std::size_t remainingSlots = maxSourceTiles - admittedTargets.size();
+  std::vector<RankedTarget> exactCandidates;
+  exactCandidates.reserve(rankedTargets.size());
   for (const RankedTarget ranked : rankedTargets)
   {
     const NodeCoords base = ancestorAtLevel(ranked.coords, std::min(ranked.coords.level, baseLevel));
-    NodeCoords admitted = base;
-    if (ranked.coords != base && admittedTargets.size() < maxSourceTiles)
+    if (ranked.coords != base)
     {
-      const auto [_, inserted] = admittedTargets.insert(ranked.coords);
-      assert(inserted);
-      admitted = ranked.coords;
+      exactCandidates.push_back(ranked);
     }
-    assignments.emplace(ranked.coords, admitted);
+  }
+  if (exactCandidates.size() > remainingSlots)
+  {
+    std::nth_element(
+      exactCandidates.begin(), exactCandidates.begin() + static_cast<std::ptrdiff_t>(remainingSlots),
+      exactCandidates.end(), closer);
+    exactCandidates.resize(remainingSlots);
+  }
+  std::unordered_set<NodeCoords, NodeCoordsHasher> selectedExact;
+  selectedExact.reserve(exactCandidates.size());
+  for (const RankedTarget selected : exactCandidates)
+  {
+    selectedExact.insert(selected.coords);
+    admittedTargets.insert(selected.coords);
+  }
+
+  std::unordered_map<NodeCoords, NodeCoords, NodeCoordsHasher> assignments;
+  assignments.reserve(desiredTargets.size());
+  for (const NodeCoords target : desiredTargets)
+  {
+    const NodeCoords base = ancestorAtLevel(target, std::min(target.level, baseLevel));
+    NodeCoords admitted = base;
+    if (selectedExact.contains(target))
+    {
+      admitted = target;
+    }
+    assignments.emplace(target, admitted);
   }
 
   targets.reserve(admittedTargets.size());
@@ -248,21 +267,23 @@ void limitSourceTargets(
 
 } // namespace
 
-TileLodSelection TileLodSelector::selectVisibleTiles(
-  const Camera& camera, TileLodPolicy imageryPolicy, TileLodPolicy terrainPolicy) const
+namespace
 {
-  assert(camera.viewportHeight > 0.0f);
-  assert(std::isfinite(imageryPolicy.maxScreenSpaceErrorPx) && imageryPolicy.maxScreenSpaceErrorPx > 0.0);
-  assert(std::isfinite(terrainPolicy.maxScreenSpaceErrorPx) && terrainPolicy.maxScreenSpaceErrorPx > 0.0);
-  assert(imageryPolicy.maxLevel >= 1 && imageryPolicy.maxLevel <= 31);
-  assert(terrainPolicy.maxLevel >= 1 && terrainPolicy.maxLevel <= 31);
-  assert(imageryPolicy.maxSourceTiles >= 4);
-  assert(terrainPolicy.maxSourceTiles >= 4);
 
+void selectDesiredTiles(
+  const Camera& camera,
+  TileLodPolicy imageryPolicy,
+  TileLodPolicy terrainPolicy,
+  TimePoint cacheNow,
+  TileLodSelection& selection)
+{
   const glm::dvec3 cameraPosition = camera.position;
   const Frustum frustum = createFrustum(camera);
-  const TimePoint cacheNow = now();
-  TileLodSelection selection;
+  const double projectionScale =
+    camera.viewportHeight / (2.0 * glm::tan(0.5 * glm::radians(static_cast<double>(camera.fov))));
+  selection.renderTiles.clear();
+  selection.imageryTargets.clear();
+  selection.terrainTargets.clear();
 
   auto visit = [&](
                  auto&& self,
@@ -291,7 +312,7 @@ TileLodSelection TileLodSelector::selectVisibleTiles(
 
     // TileBoundingSphere.distanceToCamera: distance to the nearest point of the sphere; 0 = inside → hard refine.
     const double distance = glm::max(0.0, glm::distance(cameraPosition, volume.sphere.position) - volume.sphere.radius);
-    const double sse = computeScreenSpaceError(tileGeometricError(volume.sphere.radius), distance, camera);
+    const double sse = computeScreenSpaceError(tileGeometricError(volume.sphere.radius), distance, projectionScale);
     const bool imageryStops =
       imageryTarget.has_value() || coords.level == imageryPolicy.maxLevel || sse <= imageryPolicy.maxScreenSpaceErrorPx;
     const bool terrainStops =
@@ -344,11 +365,35 @@ TileLodSelection TileLodSelector::selectVisibleTiles(
   };
 
   visit(visit, {0, 0, 0}, std::nullopt, std::nullopt);
+}
+
+} // namespace
+
+TileLodSelection TileLodSelector::selectVisibleTiles(
+  const Camera& camera, TileLodPolicy imageryPolicy, TileLodPolicy terrainPolicy) const
+{
+  TileLodSelection output;
+  selectVisibleTiles(camera, imageryPolicy, terrainPolicy, output);
+  return output;
+}
+
+void TileLodSelector::selectVisibleTiles(
+  const Camera& camera, TileLodPolicy imageryPolicy, TileLodPolicy terrainPolicy, TileLodSelection& output) const
+{
+  assert(camera.viewportHeight > 0.0f);
+  assert(std::isfinite(imageryPolicy.maxScreenSpaceErrorPx) && imageryPolicy.maxScreenSpaceErrorPx > 0.0);
+  assert(std::isfinite(terrainPolicy.maxScreenSpaceErrorPx) && terrainPolicy.maxScreenSpaceErrorPx > 0.0);
+  assert(imageryPolicy.maxLevel >= 1 && imageryPolicy.maxLevel <= 31);
+  assert(terrainPolicy.maxLevel >= 1 && terrainPolicy.maxLevel <= 31);
+  assert(imageryPolicy.maxSourceTiles >= 4);
+  assert(terrainPolicy.maxSourceTiles >= 4);
+
+  const TimePoint cacheNow = now();
+  selectDesiredTiles(camera, imageryPolicy, terrainPolicy, cacheNow, output);
   limitSourceTargets<&TileRenderSelection::imageryTarget>(
-    selection.imageryTargets, selection.renderTiles, imageryPolicy.maxSourceTiles, cameraPosition, cacheNow);
+    output.imageryTargets, output.renderTiles, imageryPolicy.maxSourceTiles, camera.position, cacheNow);
   limitSourceTargets<&TileRenderSelection::terrainTarget>(
-    selection.terrainTargets, selection.renderTiles, terrainPolicy.maxSourceTiles, cameraPosition, cacheNow);
-  return selection;
+    output.terrainTargets, output.renderTiles, terrainPolicy.maxSourceTiles, camera.position, cacheNow);
 }
 
 } // namespace atl

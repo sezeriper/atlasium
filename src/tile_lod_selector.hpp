@@ -37,6 +37,8 @@ class TileLodSelector
 public:
   TileLodSelection selectVisibleTiles(
     const Camera& camera, TileLodPolicy imageryPolicy, TileLodPolicy terrainPolicy) const;
+  void selectVisibleTiles(
+    const Camera& camera, TileLodPolicy imageryPolicy, TileLodPolicy terrainPolicy, TileLodSelection& output) const;
 };
 
 } // namespace atl

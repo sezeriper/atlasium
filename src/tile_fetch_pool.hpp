@@ -12,11 +12,13 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace atl
@@ -45,18 +47,21 @@ struct TileFetchResult
   std::uint64_t generation;
   TileFetchError error = TileFetchError::None;
   std::filesystem::path path; // valid iff error == None
+  // A successful result owns one cache-file lease until the receiving streamer either hands it to
+  // decode work or releases it. The ownership transition stays explicit even though cache files
+  // have no capacity-based deletion.
+  bool cacheLease = false;
   bool ok() const { return error == TileFetchError::None; }
 };
 
 struct TileFetchConfig
 {
   std::string tilesetId = std::string(MAPBOX_TILESET_ID);
-  std::string accessToken; // empty AND empty urlTemplate => network disabled
-  std::string urlTemplate; // empty => default Mapbox URL via mapboxTileUrl
+  std::string accessToken;             // empty AND empty urlTemplate => network disabled
+  std::string urlTemplate;             // empty => default Mapbox URL via mapboxTileUrl
   std::string fileExtension = ".jpeg"; // cache filename extension
   std::uint32_t maxNetworkZoom = MAPBOX_DEFAULT_MAX_ZOOM;
   std::filesystem::path cacheRoot; // local tile store; REQUIRED non-empty
-  std::size_t maxCacheBytes = 1024ull * 1024 * 1024;
 };
 
 struct TileFetchPoolLimits
@@ -96,6 +101,9 @@ public:
 
   bool trySubmit(TileFetchRequest request);
   std::optional<TileFetchResult> tryPopResult();
+  bool leaseCacheFile(const std::filesystem::path& path);
+  void releaseCacheFile(const std::filesystem::path& path);
+  void discardCacheFile(const std::filesystem::path& path);
   TileFetchPoolStats stats() const;
 
 private:
@@ -108,7 +116,8 @@ private:
   void startTransfer(TileFetchRequest request, const std::filesystem::path& cachePath);
   void drainCompletedTransfers();
   void pushResult(TileFetchResult result);
-  void pruneCacheIfNeeded();
+  void indexCache();
+  void addCacheFile(const std::filesystem::path& path, std::size_t bytes);
   void logAuthThrottled();
 
   TileFetchConfig config_;
@@ -135,6 +144,14 @@ private:
   std::atomic<std::uint64_t> activeTransfers_{0};
   std::atomic<std::size_t> currentCacheBytes_{0};
   std::atomic<TimePoint> lastAuthLogTime_{0};
+
+  struct CacheEntry
+  {
+    std::size_t bytes = 0;
+    std::size_t leases = 0;
+  };
+  std::mutex cacheMutex_;
+  std::unordered_map<std::filesystem::path, CacheEntry> cacheIndex_;
 };
 
 } // namespace atl

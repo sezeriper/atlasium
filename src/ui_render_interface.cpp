@@ -146,7 +146,7 @@ SDL_AppResult RenderInterface::init(SDL_GPUDevice* device, SDL_Window* window, g
     return SDL_APP_FAILURE;
   }
 
-  const gpu::TextureHandle whiteHandle{whiteTexture_, 4, 1, 1, 1};
+  const gpu::TextureHandle whiteHandle{whiteTexture_, 4, 4, 1, 1, 1};
   const std::span<std::byte> whitePixels = allocator_->allocateTexture(whiteHandle);
   if (whitePixels.size() != 4)
   {
@@ -357,8 +357,10 @@ Rml::TextureHandle RenderInterface::GenerateTexture(Rml::Span<const Rml::byte> s
   const gpu::TextureHandle handle{
     texture,
     static_cast<Uint32>(source.size()),
+    static_cast<Uint32>(source.size()),
     static_cast<Uint32>(source_dimensions.x),
     static_cast<Uint32>(source_dimensions.y),
+    1,
   };
   const std::span<std::byte> destination = allocator_->allocateTexture(handle);
   if (destination.size() != source.size())

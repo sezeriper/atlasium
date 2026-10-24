@@ -60,13 +60,15 @@
         <tr><td class="stat-name">Requests/s</td><td class="stat-value" id="rate-img">-</td><td class="stat-value" id="rate-terr">-</td></tr>
         <tr><td class="stat-name">Requests</td><td class="stat-value" id="requests-img">-</td><td class="stat-value" id="requests-terr">-</td></tr>
         <tr><td class="stat-name">Loaded</td><td class="stat-value" id="loaded-img">-</td><td class="stat-value" id="loaded-terr">-</td></tr>
-        <tr><td class="stat-name">In memory</td><td class="stat-value" id="memory-img">-</td><td class="stat-value" id="memory-terr">-</td></tr>
-        <tr><td class="stat-name">Dropped</td><td class="stat-value" id="dropped-img">-</td><td class="stat-value" id="dropped-terr">-</td></tr>
+        <tr><td class="stat-name">GPU / disk</td><td class="stat-value" id="memory-img">-</td><td class="stat-value" id="memory-terr">-</td></tr>
+        <tr><td class="stat-name">Drop / evict / wait</td><td class="stat-value" id="dropped-img">-</td><td class="stat-value" id="dropped-terr">-</td></tr>
         <tr><td class="stat-name">Failures</td><td class="stat-value" id="failures-img">-</td><td class="stat-value" id="failures-terr">-</td></tr>
         <tr><td class="stat-name">Cache hit/write</td><td class="stat-value" id="cache-img">-</td><td class="stat-value" id="cache-terr">-</td></tr>
         <tr><td class="stat-name">Not found</td><td class="stat-value" id="notfound-img">-</td><td class="stat-value" id="notfound-terr">-</td></tr>
         <tr><td class="stat-name">Network req/MiB</td><td class="stat-value" id="network-img">-</td><td class="stat-value" id="network-terr">-</td></tr>
         <tr><td class="stat-name">Cache size</td><td class="stat-value" id="cachesize-img">-</td><td class="stat-value" id="cachesize-terr">-</td></tr>
+        <tr><td class="stat-name">Ready / rebuild</td><td class="stat-value" id="pipeline-img">-</td><td class="stat-value" id="pipeline-terr">-</td></tr>
+        <tr><td class="stat-name">Staging / CPU</td><td class="stat-value" id="staging-img">-</td><td class="stat-value" id="staging-terr">-</td></tr>
       </table>
     </div>
   </div>
